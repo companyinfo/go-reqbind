@@ -1,0 +1,65 @@
+name: Go-Reqbind
+
+on:
+  push:
+    branches:
+      - 'main'
+    tags:
+      - 'v*'
+  pull_request:
+    branches:
+      - '*'
+
+jobs:
+  check:
+    name: Check
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        go-version: [ '1.24.x', '1.26.x' , 'stable' ]
+
+    steps:
+    - name: Checkout Code
+      uses: actions/checkout@v5
+
+    - name: Set up Go ${{ matrix.go-version }}
+      uses: actions/setup-go@v6
+      with:
+        go-version: ${{ matrix.go-version }}
+        cache-dependency-path: go.sum
+
+    - name: go-fmt
+      run: |
+        if [ -n "$(gofmt -s -l .)" ]; then
+          echo "Go code is not formatted, run 'gofmt -s -w .'"
+          exit 1
+        fi
+
+    - name: go-vet
+      run: go vet $(go list ./... | grep -v /examples)
+
+    - name: revive
+      run: |
+        go install github.com/mgechev/revive@v1.3.2
+        revive -config .revive.toml -formatter friendly $(go list ./... | grep -v /examples)
+
+  test:
+    name: Test
+    needs: check
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        go-version: [ '1.24.x', '1.26.x' , 'stable' ]
+
+    steps:
+    - name: Checkout Code
+      uses: actions/checkout@v5
+
+    - name: Set up Go ${{ matrix.go-version }}
+      uses: actions/setup-go@v6
+      with:
+        go-version: ${{ matrix.go-version }}
+        cache-dependency-path: go.sum
+
+    - name: Test Go-Reqbind
+      run: go test -race -v $(go list ./... | grep -v /examples)
