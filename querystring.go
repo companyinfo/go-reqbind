@@ -96,7 +96,7 @@ func parseQueryString(key string, value any) (*ParsedQueryString, error) {
 	}
 
 	// Parse value.
-	//lint:ignore S1034 switch case is much cleaner that if/else here.
+	//lint:ignore S1034 switch case is much cleaner than if/else here.
 	switch value.(type) {
 	case string:
 		pqs.Values = strings.Split(value.(string), ",")
