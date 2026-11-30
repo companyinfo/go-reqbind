@@ -50,17 +50,30 @@ type ValidationError struct {
 		Parameter string `json:"parameter,omitempty"`
 		Header    string `json:"header,omitempty"`
 	} `json:"source,omitempty"`
+
+	// Tag is the rule that failed, e.g. "required" or "oneof".
+	Tag string `json:"tag,omitempty"`
+
+	// Param is the rule's parameter, e.g. "a b" for "oneof=a b". Empty for rules without one.
+	Param string `json:"param,omitempty"`
+
+	// Field is the wire name of the failing field: the json name in the body, the goReq name for
+	// path, query and header (an untagged query field uses its Go name with the first letter
+	// lower-cased). It is the leaf name only; Source holds the full location. A failing slice
+	// element or map key or value is named after the collection holding it.
+	Field string `json:"field,omitempty"`
 }
 
 // Validate validates the exposed fields of the given struct, including nested structs.
 //
 // Deprecated: use New and Bind.
 func (v *CustomValidator) Validate(input any) ([]ValidationError, error) {
-	return validateStruct(v.Validator, input)
+	return validateStruct(v.Validator, input, nil)
 }
 
-// validateStruct runs v on input and converts its field errors into ValidationErrors.
-func validateStruct(v *validator.Validate, input any) ([]ValidationError, error) {
+// validateStruct runs v on input and converts its field errors into ValidationErrors. A nil
+// detailFunc keeps the default Detail text.
+func validateStruct(v *validator.Validate, input any, detailFunc func(ValidationError) string) ([]ValidationError, error) {
 	err := v.Struct(input)
 	if err == nil {
 		return nil, nil
@@ -73,7 +86,7 @@ func validateStruct(v *validator.Validate, input any) ([]ValidationError, error)
 	}
 
 	for _, fieldError := range vErrors {
-		ve, e := handleValidationError(input, fieldError)
+		ve, e := handleValidationError(input, fieldError, detailFunc)
 		if e != nil {
 			return nil, e
 		}
@@ -85,13 +98,19 @@ func validateStruct(v *validator.Validate, input any) ([]ValidationError, error)
 
 // handleValidationError converts a single field error into a structured ValidationError. The
 // source is decided only by the goReq tag of the top-level container the field sits in.
-func handleValidationError(input any, fieldError validator.FieldError) (*ValidationError, error) {
+func handleValidationError(input any, fieldError validator.FieldError, detailFunc func(ValidationError) string) (*ValidationError, error) {
 	loc, err := locateField(input, fieldError.StructNamespace())
 	if err != nil {
 		return nil, err
 	}
 
-	e := &ValidationError{}
+	e := &ValidationError{
+		Tag:   fieldError.Tag(),
+		Param: fieldError.Param(),
+		// From the walker, not fieldError.Field(): the validator's name function cannot see the
+		// container, so it misnames untagged query fields.
+		Field: loc.field,
+	}
 	var key string
 	switch loc.container {
 	case HeaderTag:
@@ -106,7 +125,11 @@ func handleValidationError(input any, fieldError validator.FieldError) (*Validat
 	default:
 		key = loc.parameter()
 	}
+	// The default text is kept byte-identical to earlier releases so existing callers see no change.
 	e.Detail = createDetail(fieldError, key)
+	if detailFunc != nil {
+		e.Detail = detailFunc(*e)
+	}
 
 	return e, nil
 }

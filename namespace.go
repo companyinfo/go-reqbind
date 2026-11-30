@@ -32,6 +32,9 @@ var pointerEscaper = strings.NewReplacer("~", "~0", "/", "~1")
 type fieldLocation struct {
 	container string
 	tokens    []string
+	// field is the wire name of the deepest struct field on the path. Slice indexes and map keys
+	// are not fields, so an element failure is named after the collection holding it.
+	field string
 }
 
 // pointer renders the location as an RFC 6901 JSON pointer relative to the body root.
@@ -91,27 +94,32 @@ func locateField(input any, structNamespace string) (fieldLocation, error) {
 	}
 
 	loc := fieldLocation{container: goReqName(sf)}
-	tokens, ok := walkNamespace(v.Field(sf.Index[0]), rest, wireNamer(loc.container))
+	tokens, field, ok := walkNamespace(v.Field(sf.Index[0]), rest, wireNamer(loc.container))
 	if !ok {
 		return fieldLocation{}, fmt.Errorf("cannot resolve %q against the request value", structNamespace)
 	}
 	if c := loc.container; c != HeaderTag && c != PathParamTag && c != QueryParamTag && c != BodyTag {
 		// Not bound from the request, so the Go name is the only name there is.
 		tokens = append([]string{sf.Name}, tokens...)
+		if field == "" {
+			field = sf.Name
+		}
 	}
 	loc.tokens = tokens
+	loc.field = field
 	return loc, nil
 }
 
 // walkNamespace follows rest (".Field", "[index]" or "[key]" segments) from v and returns the
-// wire name of each segment. ok is false when rest does not describe a path that exists in v.
-func walkNamespace(v reflect.Value, rest string, name func(reflect.StructField) (string, bool)) ([]string, bool) {
+// wire name of each segment, plus the wire name of the deepest struct field among them. ok is
+// false when rest does not describe a path that exists in v.
+func walkNamespace(v reflect.Value, rest string, name func(reflect.StructField) (string, bool)) (tokens []string, field string, ok bool) {
 	if rest == "" {
-		return nil, true
+		return nil, "", true
 	}
 	for v.Kind() == reflect.Ptr || v.Kind() == reflect.Interface {
 		if v.IsNil() {
-			return nil, false
+			return nil, "", false
 		}
 		v = v.Elem()
 	}
@@ -119,37 +127,38 @@ func walkNamespace(v reflect.Value, rest string, name func(reflect.StructField) 
 	switch {
 	case rest[0] == '.' && v.Kind() == reflect.Struct:
 		fieldName, remainder := cutFieldName(rest[1:])
-		sf, ok := v.Type().FieldByName(fieldName)
-		if !ok {
-			return nil, false
+		sf, found := v.Type().FieldByName(fieldName)
+		if !found {
+			return nil, "", false
 		}
 		fv, err := v.FieldByIndexErr(sf.Index)
 		if err != nil {
-			return nil, false
+			return nil, "", false
 		}
-		tokens, ok := walkNamespace(fv, remainder, name)
-		if !ok {
-			return nil, false
+		if tokens, field, ok = walkNamespace(fv, remainder, name); !ok {
+			return nil, "", false
 		}
 		if token, emit := name(sf); emit {
 			tokens = append([]string{token}, tokens...)
+			if field == "" {
+				field = token
+			}
 		}
-		return tokens, true
+		return tokens, field, true
 
 	case rest[0] == '[' && (v.Kind() == reflect.Slice || v.Kind() == reflect.Array):
 		end := strings.IndexByte(rest, ']')
 		if end < 0 {
-			return nil, false
+			return nil, "", false
 		}
 		i, err := strconv.Atoi(rest[1:end])
 		if err != nil || i < 0 || i >= v.Len() {
-			return nil, false
+			return nil, "", false
 		}
-		tokens, ok := walkNamespace(v.Index(i), rest[end+1:], name)
-		if !ok {
-			return nil, false
+		if tokens, field, ok = walkNamespace(v.Index(i), rest[end+1:], name); !ok {
+			return nil, "", false
 		}
-		return append([]string{rest[1:end]}, tokens...), true
+		return append([]string{rest[1:end]}, tokens...), field, true
 
 	case rest[0] == '[' && v.Kind() == reflect.Map:
 		// The validator prints keys with %v and no escaping, so try every "]" as the key's end,
@@ -164,14 +173,14 @@ func walkNamespace(v reflect.Value, rest string, name func(reflect.StructField) 
 			if !found {
 				continue
 			}
-			if tokens, ok := walkNamespace(elem, rest[end+1:], name); ok {
-				return append([]string{key}, tokens...), true
+			if tokens, field, ok = walkNamespace(elem, rest[end+1:], name); ok {
+				return append([]string{key}, tokens...), field, true
 			}
 		}
-		return nil, false
+		return nil, "", false
 	}
 
-	return nil, false
+	return nil, "", false
 }
 
 // mapValueByPrintedKey returns the value stored under the key whose %v form is printed.

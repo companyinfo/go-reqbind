@@ -32,6 +32,11 @@ type Config struct {
 	// register struct-level validations, aliases or anything else the validator supports.
 	// A non-nil error makes New fail with that error.
 	RegisterValidator func(*validator.Validate) error
+
+	// DetailFunc, when set, builds the Detail of every validation failure. It receives the
+	// ValidationError with Tag, Param, Field and Source filled in, and Detail holding the default
+	// text, so it can return that for rules it does not reword.
+	DetailFunc func(ValidationError) string
 }
 
 // BindOptions holds per-request settings for Bind. A nil *BindOptions means all defaults.
@@ -44,7 +49,8 @@ type BindOptions struct {
 // it is safe for concurrent use.
 type Binder struct {
 	// The validator caches struct metadata per type, so building it once per process is the point.
-	validate *validator.Validate
+	validate   *validator.Validate
+	detailFunc func(ValidationError) string
 }
 
 // New builds a Binder with a single validator configured from cfg.
@@ -66,7 +72,7 @@ func New(cfg Config) (*Binder, error) {
 		}
 	}
 
-	return &Binder{validate: v}, nil
+	return &Binder{validate: v, detailFunc: cfg.DetailFunc}, nil
 }
 
 // Bind decodes r into target, which must be a pointer to a struct, and validates the result.
@@ -87,7 +93,7 @@ func (b *Binder) Bind(r *http.Request, target any, opts *BindOptions) ([]Validat
 		return nil, err
 	}
 
-	return validateStruct(b.validate, target)
+	return validateStruct(b.validate, target, b.detailFunc)
 }
 
 // validatorFieldName names a field for the validator. It only sees the field, not the container
