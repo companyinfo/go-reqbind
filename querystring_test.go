@@ -365,3 +365,76 @@ func TestUnmarshalAndValidate_UnknownQueryKeyIsIgnored(t *testing.T) {
 	ass.Empty(ve)
 	ass.Equal(2, target.Query.Page.Number)
 }
+
+func TestBind_QueryRepeatedKeyOnSliceBindsAllValues(t *testing.T) {
+	ass := assert.New(t)
+	type request struct {
+		Query struct {
+			IDs []int `goReq:"ids"`
+		} `goReq:"query"`
+	}
+	target := &request{}
+
+	ve, err := bindQuery(t, target, "ids=1&ids=2", nil)
+
+	ass.NoError(err)
+	ass.Empty(ve)
+	ass.Equal([]int{1, 2}, target.Query.IDs)
+}
+
+func TestBind_QueryRepeatedKeyOnSliceSplitsEachValue(t *testing.T) {
+	ass := assert.New(t)
+	type request struct {
+		Query struct {
+			Filter struct {
+				IDs []int `goReq:"ids"`
+			} `goReq:"filter"`
+		} `goReq:"query"`
+	}
+	target := &request{}
+
+	ve, err := bindQuery(t, target, "filter[ids]=1,2&filter[ids]=3", nil)
+
+	ass.NoError(err)
+	ass.Empty(ve)
+	ass.Equal([]int{1, 2, 3}, target.Query.Filter.IDs)
+}
+
+func TestBind_QueryRepeatedKeyOnSliceReportsTypeErrorInLaterValue(t *testing.T) {
+	ass := assert.New(t)
+	type request struct {
+		Query struct {
+			IDs []int `goReq:"ids"`
+		} `goReq:"query"`
+	}
+	target := &request{}
+
+	ve, err := bindQuery(t, target, "ids=1&ids=x", nil)
+
+	ass.NoError(err)
+	if ass.Len(ve, 1) {
+		ass.Equal(typeTag, ve[0].Tag)
+		ass.Equal("ids", ve[0].Source.Parameter)
+	}
+	ass.Nil(target.Query.IDs)
+}
+
+func TestBind_QueryRepeatedKeyOnScalarJoinsValues(t *testing.T) {
+	ass := assert.New(t)
+	type request struct {
+		Query struct {
+			Name string `goReq:"name"`
+			Page int    `goReq:"page"`
+		} `goReq:"query"`
+	}
+	target := &request{}
+
+	ve, err := bindQuery(t, target, "name=a&name=b&page=1&page=2", nil)
+
+	ass.NoError(err)
+	ass.Equal("a,b", target.Query.Name)
+	if ass.Len(ve, 1) {
+		ass.Equal(typeTag, ve[0].Tag)
+		ass.Equal("page", ve[0].Source.Parameter)
+	}
+}

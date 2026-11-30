@@ -75,6 +75,8 @@ entry points keep their signatures as deprecated wrappers, but several behaviour
   top-level container's `goReq` tag.
 - The validator's field-name function prefers the goReq name, then the json name, then the Go
   name, so `FieldError.Field()` reports wire names.
+- **A repeated query key on a slice field binds every value** (`?ids=1&ids=2` → `[1 2]`), where
+  v0.1.0 kept only the first; a bad element in a later value is now a `type` violation.
 - `New` (and so `UnmarshalAndValidate`) reports a bad custom validation registration before
   decoding the request.
 - A nil `*http.Request` returns an error instead of panicking. With a nil `r.URL` a query
@@ -108,6 +110,12 @@ entry points keep their signatures as deprecated wrappers, but several behaviour
 - Named slice types and named string map keys can be bound.
 - A top-level `map[string]T` query container binds every key.
 - The `examples` directory did not build; each example is now its own package.
+- A `validate` tag that was never registered made the call panic; `Bind` and
+  `UnmarshalAndValidate` now return a server-fault error with the validator's message, on every
+  call with that type.
+- A repeated query key on a slice field bound only its first value; every value is now
+  comma-split and appended in order (`?ids=1,2&ids=3` → `[1 2 3]`). A scalar field still
+  receives all values joined with `,`.
 
 ### Known limits
 

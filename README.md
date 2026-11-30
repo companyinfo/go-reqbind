@@ -186,7 +186,7 @@ type MyRequest struct {
 
 #### Example 4: Arrays in Query Parameters
 
-A slice field takes one comma-separated value; each element is converted to the element type.
+A slice field takes comma-separated values; each element is converted to the element type. A repeated key adds its elements in order, so `?ids=1,2&ids=3` binds `[1 2 3]`. A scalar field receives all values of a repeated key joined with `,`, so `?page=1&page=2` is a type error for an `int`.
 
 ```go
 type SearchRequest struct {
@@ -544,7 +544,7 @@ binder, err := reqbind.New(reqbind.Config{
 })
 ```
 
-`New` registers its field-name function first, then `CustomValidations`, then calls `RegisterValidator`, so the hook can override earlier registrations. A failing registration makes `New` return an error. A `validate` tag that is not registered at all makes go-playground/validator **panic** when the struct is validated; see [Known Limits](#known-limits).
+`New` registers its field-name function first, then `CustomValidations`, then calls `RegisterValidator`, so the hook can override earlier registrations. A failing registration makes `New` return an error. A `validate` tag that is not registered at all makes `Bind` return a server-fault error carrying the validator's message (`Undefined validation function '…' on field '…'`), on every call with that type, instead of panicking.
 
 ### Example: Validation with Nested Slices
 
@@ -684,7 +684,7 @@ On top of that:
 
 | Source | Also supports |
 |---|---|
-| Query | `[]T`, including named slice types (one comma-separated value, each element converted); `map[string]T` and `map[string]any`, including named string key types; nested structs and pointers to structs; a top-level `map[string]T` query container binds every key |
+| Query | `[]T`, including named slice types (comma-separated values, repeated keys appended in order, each element converted); `map[string]T` and `map[string]any`, including named string key types; nested structs and pointers to structs; a top-level `map[string]T` query container binds every key |
 | Header | `[]T` (one element per header value) |
 | Path | scalars only |
 
@@ -704,7 +704,7 @@ A value that does not convert is a violation with `Tag: "type"`, and the field i
 |---|---|---|
 | `violations, nil` | Rule failures; path, query or header values that do not convert; a wrong-typed body member; malformed query keys; unknown query keys or body members when disallowed | `400` / `422` with the violations |
 | `nil, ErrEmptyBody` / `ErrInvalidJSON` / `ErrBodyTooLarge` | The body cannot be read as one JSON value | `400` (or `413` for `ErrBodyTooLarge`) |
-| `nil, any other error` | `r` is nil; `target` is not a pointer to a struct; a field type that cannot be bound; a body container that is not a struct; a path parameter the route does not supply; a path container with neither `PathParam` nor `URLTemplate`; a body read failure other than the size limit | `500`, and fix the code |
+| `nil, any other error` | `r` is nil; `target` is not a pointer to a struct; a field type that cannot be bound; a body container that is not a struct; a path parameter the route does not supply; a path container with neither `PathParam` nor `URLTemplate`; a `validate` tag that was never registered; a body read failure other than the size limit | `500`, and fix the code |
 | `nil, nil` | Bound and valid | — |
 
 Violations are collected across all containers in struct-field order (query keys in sorted order), so one response can hold a header, a path and a query violation together. A body yields at most one decode violation (see [Known Limits](#known-limits)). Rules only run when no value failed to convert.
@@ -717,8 +717,6 @@ Violations are collected across all containers in struct-field order (query keys
 - **A path parameter can never bind as an empty string.** An empty value is treated as missing, which is a server error.
 - **A `[]Struct` query leaf is unsupported** and is a server error.
 - **`URLTemplate` matches as a prefix.** `/items/1/extra` matches `/items/:id` and binds `id=1`; segments after the template are ignored. Use `PathParam` with your router's lookup when you need exact matching.
-- **Repeated query keys.** A scalar field receives all values joined with `,` (so `?page=1&page=2` is a type error for an `int`); a slice field only splits the first value.
-- **An unregistered `validate` tag panics.** go-playground/validator panics on a tag it does not know, the first time it validates that struct; register every custom tag in `Config`.
 - **The default `Detail` text uses the validator's field name** (the Go name for untagged query fields, `labels[a]` for elements), not the wire name in `Field`. Use `DetailFunc` if that matters.
 
 ## Examples

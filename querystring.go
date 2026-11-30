@@ -201,7 +201,12 @@ func bindQueryKey(pqs *ParsedQueryString, c queryContainer, names queryNames) (f
 		return loc, fmt.Errorf("reqbind: cannot set the query field %s", strings.Join(path.canonical, "."))
 	}
 	if field.Kind() == reflect.Slice && !isTextUnmarshaler(field.Type()) {
-		return loc, setSlice(field, splitValues(pqs.Values[0]))
+		// Every repeated key adds its elements, so ?ids=1&ids=2 binds like ?ids=1,2.
+		var raws []string
+		for _, v := range pqs.Values {
+			raws = append(raws, splitValues(v)...)
+		}
+		return loc, setSlice(field, raws)
 	}
 	return loc, setScalar(field, strings.Join(pqs.Values, ","))
 }

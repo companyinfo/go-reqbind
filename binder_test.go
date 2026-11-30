@@ -255,3 +255,107 @@ func TestUnmarshalAndValidate_BadRegistration(t *testing.T) {
 	ass.Nil(ve)
 	ass.ErrorContains(err, "error registering validation")
 }
+
+func TestBind_UnregisteredTagOnBodyFieldIsServerError(t *testing.T) {
+	ass := assert.New(t)
+	type request struct {
+		Body struct {
+			N int `json:"n" validate:"nosuchtag"`
+		} `goReq:"body"`
+	}
+	b, err := New(Config{})
+	ass.NoError(err)
+
+	ve, err := b.Bind(httptest.NewRequest(http.MethodPost, "/", strings.NewReader(`{"n":1}`)), &request{}, nil)
+
+	ass.Nil(ve)
+	if ass.Error(err) {
+		ass.Contains(err.Error(), "Undefined validation function 'nosuchtag'")
+		ass.NotErrorIs(err, ErrEmptyBody)
+		ass.NotErrorIs(err, ErrInvalidJSON)
+		ass.NotErrorIs(err, ErrBodyTooLarge)
+	}
+}
+
+func TestBind_UnregisteredTagOnQueryFieldIsServerError(t *testing.T) {
+	ass := assert.New(t)
+	type request struct {
+		Query struct {
+			N int `goReq:"n" validate:"nosuchtag"`
+		} `goReq:"query"`
+	}
+	b, err := New(Config{})
+	ass.NoError(err)
+
+	ve, err := b.Bind(httptest.NewRequest(http.MethodGet, "/?n=1", nil), &request{}, nil)
+
+	ass.Nil(ve)
+	if ass.Error(err) {
+		ass.Contains(err.Error(), "Undefined validation function 'nosuchtag'")
+	}
+}
+
+func TestBind_UnregisteredTagFailsOnEveryCall(t *testing.T) {
+	ass := assert.New(t)
+	type request struct {
+		Query struct {
+			N int `goReq:"n" validate:"nosuchtag"`
+		} `goReq:"query"`
+	}
+	b, err := New(Config{})
+	ass.NoError(err)
+
+	// The validator must not keep a half-parsed struct after the first failure.
+	_, first := b.Bind(httptest.NewRequest(http.MethodGet, "/?n=1", nil), &request{}, nil)
+	ve, second := b.Bind(httptest.NewRequest(http.MethodGet, "/?n=1", nil), &request{}, nil)
+
+	ass.Error(first)
+	ass.Nil(ve)
+	if ass.Error(second) {
+		ass.Contains(second.Error(), "Undefined validation function 'nosuchtag'")
+	}
+}
+
+func TestBind_RegisteredCustomTagStillRuns(t *testing.T) {
+	ass := assert.New(t)
+	b, err := New(Config{CustomValidations: map[string]validator.Func{"is-even": isEven}})
+	ass.NoError(err)
+
+	ve, err := b.Bind(newBinderTestRequest("u1", 1, 3), &binderTestRequest{}, &BindOptions{URLTemplate: "/items/:id"})
+
+	ass.NoError(err)
+	if ass.Len(ve, 1) {
+		ass.Equal("is-even", ve[0].Tag)
+	}
+}
+
+func TestBind_OtherValidatorPanicIsNotRecovered(t *testing.T) {
+	ass := assert.New(t)
+	type request struct {
+		Query struct {
+			N int `goReq:"n" validate:"boom"`
+		} `goReq:"query"`
+	}
+	b, err := New(Config{CustomValidations: map[string]validator.Func{
+		"boom": func(validator.FieldLevel) bool { panic("boom") },
+	}})
+	ass.NoError(err)
+
+	ass.PanicsWithValue("boom", func() {
+		_, _ = b.Bind(httptest.NewRequest(http.MethodGet, "/?n=1", nil), &request{}, nil)
+	})
+}
+
+func TestUnmarshalAndValidate_UnregisteredTagIsServerError(t *testing.T) {
+	ass := assert.New(t)
+	type request struct {
+		Query struct {
+			N int `goReq:"n" validate:"nosuchtag"`
+		} `goReq:"query"`
+	}
+
+	ve, err := UnmarshalAndValidate(*httptest.NewRequest(http.MethodGet, "/?n=1", nil), &request{}, nil)
+
+	ass.Nil(ve)
+	ass.Error(err)
+}

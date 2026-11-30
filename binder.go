@@ -132,8 +132,9 @@ func New(cfg Config) (*Binder, error) {
 // DisallowUnknownFields) an unknown one. A query violation names the key as the client sent it. Every conversion failure is reported, but
 // encoding/json stops at the first bad member, so a body yields at most one. Rules are not run
 // while any conversion failure exists. ErrEmptyBody, ErrInvalidJSON and ErrBodyTooLarge mean the
-// body is unreadable. Any other error is a server fault: the target is unusable, or the route
-// does not supply a path parameter the target declares.
+// body is unreadable. Any other error is a server fault: the target is unusable (including a
+// validate tag that was never registered), or the route does not supply a path parameter the
+// target declares.
 func (b *Binder) Bind(r *http.Request, target any, opts *BindOptions) ([]ValidationError, error) {
 	if r == nil {
 		return nil, errors.New("request must not be nil")
@@ -160,6 +161,27 @@ func (b *Binder) Bind(r *http.Request, target any, opts *BindOptions) ([]Validat
 		return violations, nil
 	}
 
+	return b.validateTarget(target, names)
+}
+
+// undefinedValidationPrefix starts the message go-playground/validator panics with when a struct
+// uses a validate tag that was never registered.
+const undefinedValidationPrefix = "Undefined validation function"
+
+// validateTarget runs the binder's validator on target.
+func (b *Binder) validateTarget(target any, names queryNames) (violations []ValidationError, err error) {
+	// The validator panics on a validate tag it does not know and offers no way to check a
+	// struct's tags beforehand. That is a mistake in the target type, so it is turned into a
+	// server-fault error; any other panic is not ours to interpret and is raised again as is.
+	defer func() {
+		if p := recover(); p != nil {
+			msg, ok := p.(string)
+			if !ok || !strings.HasPrefix(msg, undefinedValidationPrefix) {
+				panic(p)
+			}
+			violations, err = nil, fmt.Errorf("reqbind: %s", msg)
+		}
+	}()
 	return validateStruct(b.validate, target, b.detailFunc, names)
 }
 
