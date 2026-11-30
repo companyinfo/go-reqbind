@@ -18,7 +18,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
-	"net/url"
+	"net/http"
 	"reflect"
 	"regexp"
 	"slices"
@@ -62,38 +62,38 @@ type ParsedQueryString struct {
 type queryNames map[string][]string
 
 // record stores the names the client sent for a bound key.
-func (n queryNames) record(container string, canonical, sent []string) {
+func (n queryNames) record(canonical, sent []string) {
 	if n == nil {
 		return
 	}
 	for i := 1; i <= len(canonical); i++ {
-		n[queryNamesKey(container, canonical[:i])] = slices.Clone(sent[:i])
+		n[queryNamesKey(canonical[:i])] = slices.Clone(sent[:i])
 	}
 }
 
 // resolve swaps field names for the names the client sent, where known.
-func (n queryNames) resolve(container string, tokens []string) []string {
+func (n queryNames) resolve(tokens []string) []string {
 	for i := len(tokens); i > 0; i-- {
-		if sent, ok := n[queryNamesKey(container, tokens[:i])]; ok {
+		if sent, ok := n[queryNamesKey(tokens[:i])]; ok {
 			return append(slices.Clone(sent), tokens[i:]...)
 		}
 	}
 	return tokens
 }
 
-func queryNamesKey(container string, tokens []string) string {
+func queryNamesKey(tokens []string) string {
 	// NUL separates the tokens; it cannot appear in a Go field name.
-	return container + "\x00" + strings.Join(tokens, "\x00")
+	return strings.Join(tokens, "\x00")
 }
 
-// queryContainer is a top-level field bound from the query string.
-type queryContainer struct {
-	name  string // the Go field name, which keys the queryNames
-	value reflect.Value
-}
-
-// decodeQueryParams binds the query string into the query fields and returns its violations.
-func decodeQueryParams(query url.Values, containers []queryContainer, s decodeSettings, names queryNames) ([]ValidationError, error) {
+// decodeQuery binds the query string of r into the goReq:"query" field and returns its
+// violations. An invalid field means the target has none, so every key is unknown.
+func decodeQuery(r *http.Request, field reflect.Value, s decodeSettings, names queryNames) ([]ValidationError, error) {
+	// Requests built by hand may have no URL.
+	if r.URL == nil {
+		return nil, nil
+	}
+	query := r.URL.Query()
 	var violations []ValidationError
 	for _, key := range slices.Sorted(maps.Keys(query)) {
 		pqs, err := parseQueryString(key, query[key])
@@ -103,25 +103,23 @@ func decodeQueryParams(query url.Values, containers []queryContainer, s decodeSe
 			continue
 		}
 
-		bound := false
-		for _, c := range containers {
-			loc, err := bindQueryKey(pqs, c, names)
-			if errors.Is(err, errUnknownQueryKey) {
-				continue
-			}
-			bound = true
-			if errors.Is(err, errInvalidScalar) {
-				violations = append(violations, sourceViolation(loc, typeTag, s.detailFunc))
-			} else if err != nil {
-				return nil, err
-			}
-			break
+		var loc fieldLocation
+		err = errUnknownQueryKey
+		if field.IsValid() {
+			loc, err = bindQueryKey(pqs, field, names)
 		}
-
-		if !bound && s.disallowUnknownQuery {
-			sent := pqs.names()
-			loc := fieldLocation{container: QueryParamTag, tokens: []string{key}, field: sent[len(sent)-1]}
-			violations = append(violations, sourceViolation(loc, unknownTag, s.detailFunc))
+		switch {
+		case err == nil:
+		case errors.Is(err, errInvalidScalar):
+			violations = append(violations, sourceViolation(loc, typeTag, s.detailFunc))
+		case errors.Is(err, errUnknownQueryKey):
+			if s.disallowUnknownQuery {
+				sent := pqs.names()
+				loc = fieldLocation{container: QueryParamTag, tokens: []string{key}, field: sent[len(sent)-1]}
+				violations = append(violations, sourceViolation(loc, unknownTag, s.detailFunc))
+			}
+		default:
+			return nil, err
 		}
 	}
 	return violations, nil
@@ -161,16 +159,16 @@ type queryPath struct {
 }
 
 // bindQueryKey stores the value of one query key in its field.
-func bindQueryKey(pqs *ParsedQueryString, c queryContainer, names queryNames) (fieldLocation, error) {
+func bindQueryKey(pqs *ParsedQueryString, container reflect.Value, names queryNames) (fieldLocation, error) {
 	sent := pqs.names()
-	path, err := resolveQueryPath(c.value.Type(), sent)
+	path, err := resolveQueryPath(container.Type(), sent)
 	if err != nil {
 		return fieldLocation{}, err
 	}
-	names.record(c.name, path.canonical, sent)
+	names.record(path.canonical, sent)
 	loc := fieldLocation{container: QueryParamTag, tokens: sent, field: path.field}
 
-	field := c.value
+	field := container
 	for _, i := range path.indexes {
 		if field, err = allocPointers(field); err != nil {
 			return loc, err

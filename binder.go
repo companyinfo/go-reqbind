@@ -195,22 +195,14 @@ func decodeRequest(r *http.Request, target any, s decodeSettings) ([]ValidationE
 	var violations []ValidationError
 	names := queryNames{}
 
-	var queries []queryContainer
-	for i := 0; i < v.NumField(); i++ {
+	hasQuery := false
+	for i := 0; i < t.NumField(); i++ {
 		if goReqName(t.Field(i)) == QueryParamTag {
-			queries = append(queries, queryContainer{name: t.Field(i).Name, value: v.Field(i)})
+			if hasQuery {
+				return nil, nil, errors.New(`reqbind: target must have at most one goReq:"query" field`)
+			}
+			hasQuery = true
 		}
-	}
-	queryDecoded := false
-	decodeQuery := func() error {
-		queryDecoded = true
-		// Requests built by hand may have no URL.
-		if r.URL == nil {
-			return nil
-		}
-		queryViolations, err := decodeQueryParams(r.URL.Query(), queries, s, names)
-		violations = append(violations, queryViolations...)
-		return err
 	}
 
 	for i := 0; i < v.NumField(); i++ {
@@ -224,9 +216,9 @@ func decodeRequest(r *http.Request, target any, s decodeSettings) ([]ValidationE
 			failures, err = decodeHeaders(lowercaseHeaders(r.Header), field)
 
 		case QueryParamTag:
-			if !queryDecoded {
-				err = decodeQuery()
-			}
+			var queryViolations []ValidationError
+			queryViolations, err = decodeQuery(r, field, s, names)
+			violations = append(violations, queryViolations...)
 
 		case PathParamTag:
 			failures, err = decodePathParams(r.URL, field, s.pathParam, s.urlTemplate)
@@ -252,10 +244,12 @@ func decodeRequest(r *http.Request, target any, s decodeSettings) ([]ValidationE
 	}
 
 	// No query field: the query is only checked for unknown keys.
-	if !queryDecoded && s.disallowUnknownQuery {
-		if err := decodeQuery(); err != nil {
+	if !hasQuery && s.disallowUnknownQuery {
+		queryViolations, err := decodeQuery(r, reflect.Value{}, s, names)
+		if err != nil {
 			return nil, nil, err
 		}
+		violations = append(violations, queryViolations...)
 	}
 
 	return violations, names, nil

@@ -100,7 +100,7 @@ func locateField(input any, structNamespace string, names queryNames) (fieldLoca
 		}
 	}
 	if loc.container == QueryParamTag {
-		tokens = names.resolve(sf.Name, tokens)
+		tokens = names.resolve(tokens)
 	}
 	loc.tokens = tokens
 	loc.field = field

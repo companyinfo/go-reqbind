@@ -310,7 +310,7 @@ func TestBind_QueryMapWithNonStringKeyIsServerError(t *testing.T) {
 	ass.Nil(ve)
 }
 
-func TestBind_QueryKeyBoundByFirstContainerThatKnowsIt(t *testing.T) {
+func TestBind_MoreThanOneQueryFieldFails(t *testing.T) {
 	ass := assert.New(t)
 	type request struct {
 		Paging struct {
@@ -320,16 +320,11 @@ func TestBind_QueryKeyBoundByFirstContainerThatKnowsIt(t *testing.T) {
 			Status string `goReq:"status"`
 		} `goReq:"query"`
 	}
-	target := &request{}
 
-	ve, err := bindQuery(t, target, "page=2&status=open&filter[]=x", &BindOptions{DisallowUnknownQuery: true})
+	ve, err := bindQuery(t, &request{}, "page=2", nil)
 
-	ass.NoError(err)
-	if ass.Len(ve, 1) {
-		ass.Equal(malformedTag, ve[0].Tag)
-	}
-	ass.Equal(2, target.Paging.Page)
-	ass.Equal("open", target.Filtering.Status)
+	ass.ErrorContains(err, `at most one goReq:"query" field`)
+	ass.Nil(ve)
 }
 
 func TestBind_QueryWithoutContainerReportedOnlyWhenUnknownDisallowed(t *testing.T) {

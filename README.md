@@ -651,7 +651,7 @@ The v0.1.0 API keeps its signatures and still works, as thin wrappers over a thr
 
 ## Field Name Resolution
 
-**Query parameters.** A key, or an inner key, matches the exported field whose `goReq` tag equals it, or whose Go name equals it with the first letter upper-cased (`page` → `Page`, `firstName` → `FirstName`). A field tagged `goReq:"-"` and an unexported field are never bound. When a target has several query containers, the query string is decoded once and each key binds into the **first** container that resolves it.
+**Query parameters.** A key, or an inner key, matches the exported field whose `goReq` tag equals it, or whose Go name equals it with the first letter upper-cased (`page` → `Page`, `firstName` → `FirstName`). A field tagged `goReq:"-"` and an unexported field are never bound. A target has at most one `goReq:"query"` field; nested structs inside it bind bracket keys such as `filter[status]`. A second query field makes `Bind` return an error.
 
 For example:
 - Query param `name` matches field `Name` or a field with tag `goReq:"name"`

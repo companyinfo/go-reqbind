@@ -68,8 +68,8 @@ entry points keep their signatures as deprecated wrappers, but several behaviour
   `URLTemplate` is a server error.
 - **Unknown query keys are ignored** (e.g. `?_=123`) unless `BindOptions.DisallowUnknownQuery` is
   set. Malformed keys are always a violation with `Tag: "malformed"`, never a plain error.
-- **The query string is decoded once across all query containers**; the first container that
-  resolves a key binds it.
+- **A target may have only one `goReq:"query"` field.** Group query parameters in nested
+  structs inside it; a second query field makes `Bind` return an error.
 - **A `goReq:"-"` query field is fully skipped**; it can no longer be bound through its Go name.
 - The source of a violation (`Pointer`, `Parameter` or `Header`) is decided only by the
   top-level container's `goReq` tag.
