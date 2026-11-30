@@ -15,42 +15,43 @@
 package reqbind
 
 import (
+	"errors"
 	"fmt"
-	"net/http"
+	"net/url"
 	"reflect"
-	"strconv"
 	"strings"
 )
 
-// decodePathParams populates struct fields from HTTP request path parameters using reflection.
-func decodePathParams(request http.Request, target any, urlTemplate string) error {
-	fieldValues := target.(reflect.Value)
-
+// decodePathParams populates struct fields from the path of u, matched against urlTemplate. It
+// returns the location of every parameter whose value does not convert to its field's type.
+func decodePathParams(u *url.URL, fieldValues reflect.Value, urlTemplate string) ([]fieldLocation, error) {
 	if fieldValues.Kind() != reflect.Struct {
-		return fmt.Errorf("decode path params: target is not a struct")
+		return nil, fmt.Errorf("decode path params: target is not a struct")
 	}
 
 	if len(urlTemplate) == 0 {
-		return fmt.Errorf("decode path params: url template is not provided")
+		return nil, fmt.Errorf("decode path params: url template is not provided")
 	}
 
-	params, err := extractParams(request.URL.Path, urlTemplate)
+	if u == nil {
+		return nil, fmt.Errorf("decode path params: request has no URL")
+	}
+
+	params, err := extractParams(u.Path, urlTemplate)
 	if err != nil {
-		return err
+		return nil, err
 	}
 
-	// Iterate over the struct fields.
+	var failures []fieldLocation
 	for i := 0; i < fieldValues.NumField(); i++ {
-
-		pathParamName := fieldValues.Type().Field(i).Tag.Get(GoReqTag)
-
+		pathParamName := goReqName(fieldValues.Type().Field(i))
 		if pathParamName == "" || pathParamName == "-" {
 			continue
 		}
 
 		pathParamValue, ok := params[pathParamName]
 		if !ok {
-			return fmt.Errorf("decode path params: pathParam %s not found", pathParamName)
+			return nil, fmt.Errorf("decode path params: pathParam %s not found", pathParamName)
 		}
 
 		if pathParamValue == "" {
@@ -58,23 +59,19 @@ func decodePathParams(request http.Request, target any, urlTemplate string) erro
 		}
 
 		field := fieldValues.Field(i)
-		if !field.IsValid() || !field.CanSet() {
+		if !field.CanSet() {
 			continue
 		}
 
-		switch field.Kind() {
-		case reflect.String:
-			field.SetString(pathParamValue)
-		case reflect.Int:
-			if intValue, err := strconv.Atoi(pathParamValue); err == nil {
-				field.SetInt(int64(intValue))
-			}
-		default:
-			return fmt.Errorf("decode path params: unsupported kind %s", field.Kind())
+		err := setScalar(field, pathParamValue)
+		if errors.Is(err, errInvalidScalar) {
+			failures = append(failures, fieldLocation{container: PathParamTag, tokens: []string{pathParamName}, field: pathParamName})
+		} else if err != nil {
+			return nil, fmt.Errorf("decode path params: %s: %w", pathParamName, err)
 		}
 	}
 
-	return nil
+	return failures, nil
 }
 
 // extractParams extracts the parameters based on the given URL pattern.

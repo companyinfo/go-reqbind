@@ -19,23 +19,19 @@ import (
 	"fmt"
 	"net/http"
 	"reflect"
-	"strconv"
 	"strings"
 )
 
-// decodeHeaders populates struct fields from HTTP headers using reflection.
-func decodeHeaders(headers http.Header, target any) error {
-	fieldValues := target.(reflect.Value)
-
+// decodeHeaders populates struct fields from HTTP headers. It returns the location of every
+// header whose value does not convert to its field's type.
+func decodeHeaders(headers http.Header, fieldValues reflect.Value) ([]fieldLocation, error) {
 	if fieldValues.Kind() != reflect.Struct {
-		return errors.New("decode header: target is not a struct")
+		return nil, errors.New("decode header: target is not a struct")
 	}
 
-	// Iterate over the struct fields.
+	var failures []fieldLocation
 	for i := 0; i < fieldValues.NumField(); i++ {
-
-		headerKey := fieldValues.Type().Field(i).Tag.Get(GoReqTag)
-
+		headerKey := goReqName(fieldValues.Type().Field(i))
 		if headerKey == "" || headerKey == "-" {
 			continue
 		}
@@ -46,23 +42,22 @@ func decodeHeaders(headers http.Header, target any) error {
 		}
 
 		field := fieldValues.Field(i)
-		if !field.IsValid() || !field.CanSet() {
+		if !field.CanSet() {
 			continue
 		}
 
-		switch field.Kind() {
-		case reflect.String:
-			field.SetString(strings.Join(headerValues, ",")) // Join the values if multiple
-		case reflect.Int:
-			if intValue, err := strconv.Atoi(headerValues[0]); err == nil {
-				field.SetInt(int64(intValue))
-			}
-		case reflect.Slice:
-			field.Set(reflect.ValueOf(headerValues))
-		default:
-			return fmt.Errorf("unsupported kind %s", field.Kind())
+		var err error
+		if field.Kind() == reflect.Slice && !isTextUnmarshaler(field.Type()) {
+			err = setSlice(field, headerValues)
+		} else {
+			err = setScalar(field, strings.Join(headerValues, ","))
+		}
+		if errors.Is(err, errInvalidScalar) {
+			failures = append(failures, fieldLocation{container: HeaderTag, tokens: []string{headerKey}, field: headerKey})
+		} else if err != nil {
+			return nil, fmt.Errorf("decode header %s: %w", headerKey, err)
 		}
 	}
 
-	return nil
+	return failures, nil
 }

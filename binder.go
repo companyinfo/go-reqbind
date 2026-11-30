@@ -110,11 +110,12 @@ func New(cfg Config) (*Binder, error) {
 
 // Bind decodes r into target, which must be a pointer to a struct, and validates the result.
 //
-// Client mistakes are returned as violations with a nil error: rule failures, and a body member
-// of the wrong JSON type or (with DisallowUnknownFields) an unknown one. encoding/json stops at
-// the first such member, so a body yields at most one, and rules are then not run. ErrEmptyBody,
-// ErrInvalidJSON and ErrBodyTooLarge mean the body is unreadable. Any other error means the
-// target is unusable.
+// Client mistakes are returned as violations with a nil error: rule failures; a path, query or
+// header value that does not convert to its field's type; and a body member of the wrong JSON
+// type or (with DisallowUnknownFields) an unknown one. Every conversion failure is reported, but
+// encoding/json stops at the first bad member, so a body yields at most one. Rules are not run
+// while any conversion failure exists. ErrEmptyBody, ErrInvalidJSON and ErrBodyTooLarge mean the
+// body is unreadable. Any other error means the target is unusable.
 func (b *Binder) Bind(r *http.Request, target any, opts *BindOptions) ([]ValidationError, error) {
 	if r == nil {
 		return nil, errors.New("request must not be nil")
@@ -156,7 +157,8 @@ func validatorFieldName(fld reflect.StructField) string {
 }
 
 // decodeRequest dispatches each top-level field of target to the decoder named by its goReq tag.
-// The body is read at most once, however many body containers there are.
+// The body is read at most once, however many body containers there are. Conversion failures are
+// collected across all containers; any other error stops decoding.
 func decodeRequest(r *http.Request, target any, s decodeSettings) ([]ValidationError, error) {
 	v := reflect.ValueOf(target)
 
@@ -169,44 +171,48 @@ func decodeRequest(r *http.Request, target any, s decodeSettings) ([]ValidationE
 
 	var body []byte
 	bodyRead := false
+	var violations []ValidationError
 
 	for i := 0; i < v.NumField(); i++ {
 		field := v.Field(i)
 		sf := t.Field(i)
 
+		var failures []fieldLocation
+		var err error
 		switch goReqName(sf) {
 		case HeaderTag:
-			if err := decodeHeaders(lowercaseHeaders(r.Header), field); err != nil {
-				return nil, err
-			}
+			failures, err = decodeHeaders(lowercaseHeaders(r.Header), field)
 
 		case QueryParamTag:
-			if err := decodeQueryParams(r.URL.Query(), field); err != nil {
-				return nil, err
+			// A request without a URL, e.g. one built by hand, has no query values to bind.
+			if r.URL != nil {
+				failures, err = decodeQueryParams(r.URL.Query(), field)
 			}
 
 		case PathParamTag:
-			if err := decodePathParams(*r, field, s.urlTemplate); err != nil {
-				return nil, err
-			}
+			failures, err = decodePathParams(r.URL, field, s.urlTemplate)
 
 		case BodyTag:
 			if !bodyRead {
-				var err error
 				if body, err = readBody(r, s); err != nil {
 					return nil, err
 				}
 				bodyRead = true
 			}
 			emptyIsZero := s.emptyBodyIsZero || hasTagOption(sf, GoReqTag, "omitempty")
-			violations, err := decodeBody(body, field, emptyIsZero, s)
-			if err != nil || len(violations) > 0 {
-				return violations, err
-			}
+			var bodyViolations []ValidationError
+			bodyViolations, err = decodeBody(body, field, emptyIsZero, s)
+			violations = append(violations, bodyViolations...)
+		}
+		if err != nil {
+			return nil, err
+		}
+		for _, loc := range failures {
+			violations = append(violations, conversionViolation(loc, s.detailFunc))
 		}
 	}
 
-	return nil, nil
+	return violations, nil
 }
 
 // hasTagOption reports whether the tag under key lists option after its name.

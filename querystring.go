@@ -17,10 +17,11 @@ package reqbind
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"net/url"
 	"reflect"
 	"regexp"
-	"strconv"
+	"slices"
 	"strings"
 
 	"golang.org/x/text/cases"
@@ -44,24 +45,24 @@ type ParsedQueryString struct {
 	Values    []string
 }
 
-// decodeQueryParams converts query string parameters into the given struct.
-func decodeQueryParams(query url.Values, target any) error {
-	for key, value := range query {
-		if err := parseAndBind(key, value, target); err != nil {
-			return err
+// decodeQueryParams converts query string parameters into the given struct. It returns the
+// location of every parameter whose value does not convert to its field's type. Keys are visited
+// in sorted order so the failures come back in a stable order.
+func decodeQueryParams(query url.Values, target reflect.Value) ([]fieldLocation, error) {
+	var failures []fieldLocation
+	for _, key := range slices.Sorted(maps.Keys(query)) {
+		pqs, err := parseQueryString(key, query[key])
+		if err != nil {
+			return nil, err
+		}
+		loc, err := parsedQueryToStruct(pqs, target)
+		if errors.Is(err, errInvalidScalar) {
+			failures = append(failures, loc)
+		} else if err != nil {
+			return nil, err
 		}
 	}
-	return nil
-}
-
-// parseAndBind parses a query string key-value pair and binds it to the target struct.
-func parseAndBind(key string, value any, target any) error {
-	pqs, err := parseQueryString(key, value)
-	if err != nil {
-		return err
-	}
-
-	return parsedQueryToStruct(pqs, target)
+	return failures, nil
 }
 
 // parseQueryString parses a query string key based on bracket notation.
@@ -137,82 +138,67 @@ func extractInnerKeys(input string) ([]string, error) {
 	return result, nil
 }
 
-// parsedQueryToStruct converts a parsed query string into the target struct fields.
-func parsedQueryToStruct(pqs *ParsedQueryString, target any) error {
-	var field reflect.Value
-	targetFieldValues := target.(reflect.Value)
+// parsedQueryToStruct converts a parsed query string into the target struct fields. The returned
+// location names the field that was bound, for reporting a conversion failure.
+func parsedQueryToStruct(pqs *ParsedQueryString, target reflect.Value) (fieldLocation, error) {
+	loc := fieldLocation{container: QueryParamTag}
 
-	// Locate the top-level field in the struct.
-	field, err := findField(targetFieldValues, pqs.Key)
+	field, token, isField, err := findField(target, pqs.Key)
 	if err != nil {
-		return err
+		return loc, err
+	}
+	loc.tokens = append(loc.tokens, token)
+	if isField {
+		loc.field = token
 	}
 
 	var mapKey string
-	if len(pqs.InnerKeys) != 0 {
-		// Traverse the nested struct fields to find the target element.
-		for _, p := range pqs.InnerKeys {
-			mapKey = p
-			field, err = findField(field, p)
-			if err != nil {
-				return err
-			}
+	for _, p := range pqs.InnerKeys {
+		mapKey = p
+		if field, token, isField, err = findField(field, p); err != nil {
+			return loc, err
+		}
+		loc.tokens = append(loc.tokens, token)
+		if isField {
+			loc.field = token
 		}
 	}
 
-	// Validate that the target field can be set.
 	if !field.IsValid() || !field.CanSet() {
-		return fmt.Errorf("cannot set value to the attribute %s", field.String())
-	}
-	if field.Kind() == reflect.Struct {
-		return fmt.Errorf("cannot set value to the struct attribute %s", field.String())
-
-	} else if field.Kind() == reflect.Slice {
-		field.Set(reflect.ValueOf(splitValues(pqs.Values[0])))
-
-	} else if field.Kind() == reflect.Int || field.Kind() == reflect.Int8 || field.Kind() == reflect.Int16 ||
-		field.Kind() == reflect.Int32 || field.Kind() == reflect.Int64 {
-		i, err := strconv.ParseInt(strings.Join(pqs.Values, ","), 10, 64)
-		if err != nil {
-			return fmt.Errorf("cannot parse int for the attribute %s", field.String())
-		}
-		field.SetInt(i)
-
-	} else if field.Kind() == reflect.Uint || field.Kind() == reflect.Uint8 ||
-		field.Kind() == reflect.Uint16 || field.Kind() == reflect.Uint32 || field.Kind() == reflect.Uint64 {
-		ui, err := strconv.ParseUint(strings.Join(pqs.Values, ","), 10, 64)
-		if err != nil {
-			return fmt.Errorf("cannot parse int for the attribute %s", field.String())
-		}
-		field.SetUint(ui)
-
-	} else if field.Kind() == reflect.Float64 || field.Kind() == reflect.Float32 {
-		f, _ := strconv.ParseFloat(strings.Join(pqs.Values, ","), 64)
-		field.SetFloat(f)
-
-	} else if field.Kind() == reflect.Ptr && field.Type().Elem().Kind() == reflect.Int {
-		// Handle pointers to integers.
-		i, err := strconv.ParseInt(strings.Join(pqs.Values, ","), 10, 64)
-		if err != nil {
-			return fmt.Errorf("cannot parse int for the attribute %s", field.String())
-		}
-		// Allocate memory for the pointer if nil.
-		if field.IsNil() {
-			field.Set(reflect.New(field.Type().Elem()))
-		}
-		// Set the value of the integer.
-		field.Elem().SetInt(i)
-
-	} else if field.Kind() == reflect.Map {
-		// Ensure the map is initialized before setting values.
-		if field.IsNil() {
-			field.Set(reflect.MakeMap(field.Type()))
-		}
-		field.SetMapIndex(reflect.ValueOf(mapKey), reflect.ValueOf(strings.Join(pqs.Values, ",")))
-	} else {
-		field.SetString(strings.Join(pqs.Values, ","))
+		return loc, fmt.Errorf("cannot set value to the attribute %s", field.String())
 	}
 
+	joined := strings.Join(pqs.Values, ",")
+	switch {
+	case isTextUnmarshaler(field.Type()):
+		err = setScalar(field, joined)
+	case field.Kind() == reflect.Slice:
+		err = setSlice(field, splitValues(pqs.Values[0]))
+	case field.Kind() == reflect.Map:
+		err = setMapValue(field, mapKey, joined)
+	default:
+		err = setScalar(field, joined)
+	}
+	return loc, err
+}
+
+// setMapValue stores raw under key in the map field, allocating the map when it is nil. An
+// interface element, e.g. map[string]any, receives raw as a string.
+func setMapValue(field reflect.Value, key, raw string) error {
+	t := field.Type()
+	elem := reflect.New(t.Elem()).Elem()
+	if elem.Kind() == reflect.Interface {
+		if !reflect.TypeOf(raw).AssignableTo(t.Elem()) {
+			return fmt.Errorf("reqbind: cannot bind a value to a map element of type %s", t.Elem())
+		}
+		elem.Set(reflect.ValueOf(raw))
+	} else if err := setScalar(elem, raw); err != nil {
+		return err
+	}
+	if field.IsNil() {
+		field.Set(reflect.MakeMap(t))
+	}
+	field.SetMapIndex(reflect.ValueOf(key).Convert(t.Key()), elem)
 	return nil
 }
 
@@ -230,38 +216,32 @@ func splitValues(input string) []string {
 	return separatedValues
 }
 
-// findField locates a struct field by its name or goReq tag value.
-func findField(fieldValues reflect.Value, fieldName string) (reflect.Value, error) {
+// findField locates a struct field by its goReq tag or its Title-cased Go name, or returns
+// fieldValues itself when it is a map, fieldName being a key in it. token is the name the field is
+// reported under: the walker's wire name for a struct field, the key itself for a map, in which
+// case isField is false.
+func findField(fieldValues reflect.Value, fieldName string) (field reflect.Value, token string, isField bool, err error) {
 	caser := cases.Title(language.English, cases.NoLower)
 
-	// Check the struct tags first; if no tag matches, fall back to the field name.
 	switch fieldValues.Kind() {
 	case reflect.Struct:
 		for i := 0; i < fieldValues.NumField(); i++ {
 			f := fieldValues.Type().Field(i)
-
-			// Check if the tag matches.
-			tagValue := f.Tag.Get(GoReqTag)
-			if tagValue == fieldName {
-				return fieldValues.Field(i), nil
-			}
-
-			// Check if the field name matches.
-			if f.Name == caser.String(fieldName) {
-				return fieldValues.Field(i), nil
+			if f.Tag.Get(GoReqTag) == fieldName || f.Name == caser.String(fieldName) {
+				name, _ := queryWireName(f)
+				return fieldValues.Field(i), name, true, nil
 			}
 		}
 	case reflect.Map:
-		// Ensure the map keys are strings.
 		if fieldValues.Type().Key().Kind() != reflect.String {
-			return reflect.Value{}, fmt.Errorf("map keys must be strings, found %s",
+			return reflect.Value{}, "", false, fmt.Errorf("map keys must be strings, found %s",
 				fieldValues.Type().Key().Kind())
 		}
-		return fieldValues, nil
+		return fieldValues, fieldName, false, nil
 
 	default:
-		return reflect.Value{}, fmt.Errorf("unsupported type: %s", fieldValues.Kind())
+		return reflect.Value{}, "", false, fmt.Errorf("unsupported type: %s", fieldValues.Kind())
 	}
 
-	return reflect.Value{}, fmt.Errorf("field %q not found", fieldName)
+	return reflect.Value{}, "", false, fmt.Errorf("field %q not found", fieldName)
 }
