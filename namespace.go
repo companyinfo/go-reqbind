@@ -23,21 +23,18 @@ import (
 	"unicode/utf8"
 )
 
-// pointerEscaper escapes an RFC 6901 reference token. "~" must be replaced before "/", which the
-// replacer guarantees by matching each input byte once.
+// pointerEscaper escapes a JSON pointer token: "a/b~c" becomes "a~1b~0c".
 var pointerEscaper = strings.NewReplacer("~", "~0", "/", "~1")
 
-// fieldLocation is where a validated field lives in the request: the container it was bound from
-// and the wire names leading to it, below that container.
+// fieldLocation is where a violation sits in the request; it fills ValidationError.Source.
 type fieldLocation struct {
 	container string
 	tokens    []string
-	// field is the wire name of the deepest struct field on the path. Slice indexes and map keys
-	// are not fields, so an element failure is named after the collection holding it.
+	// field fills ValidationError.Field.
 	field string
 }
 
-// pointer renders the location as an RFC 6901 JSON pointer relative to the body root.
+// pointer renders the location as a JSON pointer, e.g. "/items/0/name".
 func (l fieldLocation) pointer() string {
 	var sb strings.Builder
 	for _, t := range l.tokens {
@@ -47,8 +44,7 @@ func (l fieldLocation) pointer() string {
 	return sb.String()
 }
 
-// parameter renders the location in bracket notation, e.g. "filter[entityId]". Tokens are not
-// escaped: this is the name as the client sends it.
+// parameter renders the location as a query key, e.g. "filter[entityId]".
 func (l fieldLocation) parameter() string {
 	if len(l.tokens) == 0 {
 		return ""
@@ -63,11 +59,8 @@ func (l fieldLocation) parameter() string {
 	return sb.String()
 }
 
-// locateField resolves a validator struct namespace (Go names, e.g. "Req.Body.Items[a].Name")
-// against the validated value. The value, not only the type, is walked because map keys are
-// printed unescaped inside "[…]" and may themselves contain ".", "[" or "]"; only the keys that
-// really exist in the map tell which "]" closes the key. A query location is renamed through names
-// to the keys the client sent, so far as the client sent them; names may be nil.
+// locateField finds where a validator error sits in the request, e.g. the namespace
+// "Req.Body.Items[0].Name" becomes the body pointer "/items/0/name".
 func locateField(input any, structNamespace string, names queryNames) (fieldLocation, error) {
 	v := reflect.ValueOf(input)
 	for v.Kind() == reflect.Ptr || v.Kind() == reflect.Interface {
@@ -95,12 +88,12 @@ func locateField(input any, structNamespace string, names queryNames) (fieldLoca
 	}
 
 	loc := fieldLocation{container: goReqName(sf)}
-	tokens, field, ok := walkNamespace(v.Field(sf.Index[0]), rest, wireNamer(loc.container))
+	tokens, field, ok := walkNamespace(v.Field(sf.Index[0]), rest, requestNamer(loc.container))
 	if !ok {
 		return fieldLocation{}, fmt.Errorf("cannot resolve %q against the request value", structNamespace)
 	}
 	if c := loc.container; c != HeaderTag && c != PathParamTag && c != QueryParamTag && c != BodyTag {
-		// Not bound from the request, so the Go name is the only name there is.
+		// Not a request field, so use the Go name.
 		tokens = append([]string{sf.Name}, tokens...)
 		if field == "" {
 			field = sf.Name
@@ -114,9 +107,7 @@ func locateField(input any, structNamespace string, names queryNames) (fieldLoca
 	return loc, nil
 }
 
-// walkNamespace follows rest (".Field", "[index]" or "[key]" segments) from v and returns the
-// wire name of each segment, plus the wire name of the deepest struct field among them. ok is
-// false when rest does not describe a path that exists in v.
+// walkNamespace is used by locateField, e.g. ".Items[0].Name" becomes ["items", "0", "name"].
 func walkNamespace(v reflect.Value, rest string, name func(reflect.StructField) (string, bool)) (tokens []string, field string, ok bool) {
 	if rest == "" {
 		return nil, "", true
@@ -165,9 +156,7 @@ func walkNamespace(v reflect.Value, rest string, name func(reflect.StructField) 
 		return append([]string{rest[1:end]}, tokens...), field, true
 
 	case rest[0] == '[' && v.Kind() == reflect.Map:
-		// The validator prints keys with %v and no escaping, so try every "]" as the key's end,
-		// longest first, and keep the first candidate that is a real key and whose remainder
-		// resolves too.
+		// Map keys are printed unescaped and may contain "]", so try each "]" as the key's end.
 		for end := len(rest) - 1; end > 0; end-- {
 			if rest[end] != ']' {
 				continue
@@ -202,8 +191,7 @@ func mapValueByPrintedKey(m reflect.Value, printed string) (reflect.Value, bool)
 	return reflect.Value{}, false
 }
 
-// cutFieldName splits a Go field name off the front of s. Go identifiers never contain "." or
-// "[", so the first of either ends the name.
+// cutFieldName splits the leading Go field name off s, e.g. "Name.First" → "Name", ".First".
 func cutFieldName(s string) (string, string) {
 	if i := strings.IndexAny(s, ".["); i >= 0 {
 		return s[:i], s[i:]
@@ -211,21 +199,20 @@ func cutFieldName(s string) (string, string) {
 	return s, ""
 }
 
-// wireNamer returns how a struct field is named on the wire for the given container. The bool
-// is false when the field contributes no segment of its own.
-func wireNamer(container string) func(reflect.StructField) (string, bool) {
+// requestNamer returns the field naming function for a request part (body, query, header, path).
+func requestNamer(container string) func(reflect.StructField) (string, bool) {
 	switch container {
 	case BodyTag:
-		return jsonWireName
+		return jsonRequestName
 	case QueryParamTag:
-		return queryWireName
+		return queryRequestName
 	default:
-		return goReqWireName
+		return goReqRequestName
 	}
 }
 
-// jsonWireName mirrors encoding/json naming, including the flattening of embedded structs.
-func jsonWireName(sf reflect.StructField) (string, bool) {
+// jsonRequestName names a body field the way encoding/json does.
+func jsonRequestName(sf reflect.StructField) (string, bool) {
 	name := tagName(sf, JSONTag)
 	if name == "" && sf.Anonymous {
 		t := sf.Type
@@ -242,10 +229,8 @@ func jsonWireName(sf reflect.StructField) (string, bool) {
 	return name, true
 }
 
-// queryWireName is the canonical name of a query field: its goReq tag, else its Go name with the
-// first letter lower-cased (the query decoder matches "page" to the Go field Page). A field the
-// client sent is reported under the key as sent instead; see queryNames.
-func queryWireName(sf reflect.StructField) (string, bool) {
+// queryRequestName names a query field: its goReq tag, else its Go name, e.g. Page → "page".
+func queryRequestName(sf reflect.StructField) (string, bool) {
 	switch name := tagName(sf, GoReqTag); name {
 	case "":
 		return lowerFirst(sf.Name), true
@@ -256,8 +241,8 @@ func queryWireName(sf reflect.StructField) (string, bool) {
 	}
 }
 
-// goReqWireName names header and path fields by their goReq tag.
-func goReqWireName(sf reflect.StructField) (string, bool) {
+// goReqRequestName names header and path fields by their goReq tag.
+func goReqRequestName(sf reflect.StructField) (string, bool) {
 	if name := tagName(sf, GoReqTag); name != "" && name != "-" {
 		return name, true
 	}

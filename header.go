@@ -22,8 +22,7 @@ import (
 	"strings"
 )
 
-// decodeHeaders populates struct fields from HTTP headers. It returns the location of every
-// header whose value does not convert to its field's type.
+// decodeHeaders fills a goReq:"header" field and returns the headers that failed to convert.
 func decodeHeaders(headers http.Header, fieldValues reflect.Value) ([]fieldLocation, error) {
 	if fieldValues.Kind() != reflect.Struct {
 		return nil, errors.New("decode header: target is not a struct")

@@ -200,28 +200,39 @@ func TestBind_WrongTypedMemberInNestedStructPointer(t *testing.T) {
 	}
 }
 
-// encoding/json leaves slice indexes out of the field path, so the pointer has none either.
-func TestBind_WrongTypedMemberInSliceHasNoIndex(t *testing.T) {
+// The classic encoding/json leaves slice indexes out of the field path, so the pointer has none
+// either. The v2-backed one (default from Go 1.27) includes them.
+func TestBind_WrongTypedMemberInSlice(t *testing.T) {
 	ass := assert.New(t)
+	want := "/data/attributes/sizeBytes"
+	if typeErrorPathsIndexed() {
+		want = "/data/0/attributes/sizeBytes"
+	}
 
 	_, ve, err := bindPayload(t, Config{}, `{"data":[{"attributes":{"sizeBytes":"x"}}]}`, nil)
 
 	ass.NoError(err)
 	if ass.Len(ve, 1) {
-		ass.Equal("/data/attributes/sizeBytes", ve[0].Source.Pointer)
+		ass.Equal(want, ve[0].Source.Pointer)
 		ass.Equal("sizeBytes", ve[0].Field)
 	}
 }
 
-func TestBind_WrongTypedMemberInMapStopsAtMap(t *testing.T) {
+// The classic encoding/json leaves map keys out of the field path, so the pointer stops at the
+// map. The v2-backed one includes them.
+func TestBind_WrongTypedMemberInMap(t *testing.T) {
 	ass := assert.New(t)
+	wantPointer, wantField := "/m", "m"
+	if typeErrorPathsIndexed() {
+		wantPointer, wantField = "/m/k/n", "n"
+	}
 
 	_, ve, err := bindPayload(t, Config{}, `{"m":{"k":{"n":"x"}}}`, nil)
 
 	ass.NoError(err)
 	if ass.Len(ve, 1) {
-		ass.Equal("/m", ve[0].Source.Pointer)
-		ass.Equal("m", ve[0].Field)
+		ass.Equal(wantPointer, ve[0].Source.Pointer)
+		ass.Equal(wantField, ve[0].Field)
 	}
 }
 
@@ -272,17 +283,92 @@ func TestBind_WrongTypedRootValue(t *testing.T) {
 	}
 }
 
+var (
+	payloadType = reflect.TypeOf(bodyTestPayload{})
+	intType     = reflect.TypeOf(0)
+)
+
 func TestTypeErrorTokens_LeadingDotStripped(t *testing.T) {
 	ass := assert.New(t)
 
-	ass.Equal([]string{"p", "n"}, typeErrorTokens(reflect.TypeOf(bodyTestPayload{}), ".p.n"))
+	ass.Equal([]string{"p", "n"}, typeErrorTokens(payloadType, ".p.n", intType, false))
 }
 
 func TestTypeErrorTokens_UnresolvableFallsBackToSplit(t *testing.T) {
 	ass := assert.New(t)
 
-	ass.Equal([]string{"count", "x", "y"}, typeErrorTokens(reflect.TypeOf(bodyTestPayload{}), "count.x.y"))
-	ass.Equal([]string{"nope", "x"}, typeErrorTokens(reflect.TypeOf(bodyTestPayload{}), "nope.x"))
+	ass.Equal([]string{"count", "x", "y"}, typeErrorTokens(payloadType, "count.x.y", intType, false))
+	ass.Equal([]string{"nope", "x"}, typeErrorTokens(payloadType, "nope.x", intType, false))
+}
+
+func TestTypeErrorTokens_ClassicSliceHasNoIndex(t *testing.T) {
+	ass := assert.New(t)
+
+	ass.Equal([]string{"items", "n"}, typeErrorTokens(payloadType, "items.n", intType, false))
+}
+
+func TestTypeErrorTokens_ClassicMapStopsAtMap(t *testing.T) {
+	ass := assert.New(t)
+
+	ass.Equal([]string{"m"}, typeErrorTokens(payloadType, "m.n", intType, false))
+}
+
+func TestTypeErrorTokens_ClassicEmbeddedGoNameSkipped(t *testing.T) {
+	ass := assert.New(t)
+
+	ass.Equal([]string{"e"}, typeErrorTokens(payloadType, "bodyTestEmbedded.e", intType, false))
+}
+
+func TestTypeErrorTokens_IndexedSliceKeepsIndex(t *testing.T) {
+	ass := assert.New(t)
+
+	ass.Equal([]string{"items", "3", "n"}, typeErrorTokens(payloadType, "items.3.n", intType, true))
+}
+
+func TestTypeErrorTokens_IndexedSliceWithoutIndexFallsBackToSplit(t *testing.T) {
+	ass := assert.New(t)
+
+	ass.Equal([]string{"items", "n"}, typeErrorTokens(payloadType, "items.n", intType, true))
+}
+
+func TestTypeErrorTokens_IndexedNameUnescaped(t *testing.T) {
+	ass := assert.New(t)
+
+	ass.Equal([]string{"a/b~c", "n"}, typeErrorTokens(payloadType, "a~1b~0c.n", intType, true))
+}
+
+func TestTypeErrorTokens_IndexedFallbackUnescaped(t *testing.T) {
+	ass := assert.New(t)
+
+	ass.Equal([]string{"nope/x", "y"}, typeErrorTokens(payloadType, "nope~1x.y", intType, true))
+}
+
+// The key "k.n" is not escaped for ".", so it is found by the only split whose remainder ends at
+// the failed type: "k.n" + "n" ends at int, while "k" + "n.n" does not resolve and "k.n.n" + ""
+// ends at the struct.
+func TestTypeErrorTokens_IndexedMapKeyWithDotResolvedByFailedType(t *testing.T) {
+	ass := assert.New(t)
+
+	ass.Equal([]string{"m", "k.n", "n"}, typeErrorTokens(payloadType, "m.k.n.n", intType, true))
+}
+
+func TestTypeErrorTokens_IndexedMapKeyUnescaped(t *testing.T) {
+	ass := assert.New(t)
+
+	ass.Equal([]string{"m", "a/b", "n"}, typeErrorTokens(payloadType, "m.a~1b.n", intType, true))
+}
+
+func TestTypeErrorTokens_IndexedMapValueItselfFailed(t *testing.T) {
+	ass := assert.New(t)
+
+	failed := reflect.TypeOf(bodyTestInner{})
+	ass.Equal([]string{"m", "k.n"}, typeErrorTokens(payloadType, "m.k.n", failed, true))
+}
+
+func TestTypeErrorTokens_IndexedMapWithoutFailedTypeStopsAtMap(t *testing.T) {
+	ass := assert.New(t)
+
+	ass.Equal([]string{"m"}, typeErrorTokens(payloadType, "m.k.n", nil, true))
 }
 
 func TestBind_UnknownMemberIgnoredByDefault(t *testing.T) {
@@ -663,4 +749,15 @@ func TestBind_JSONAPIWrongTypedMemberPointsIntoAttributes(t *testing.T) {
 		ass.Equal("sizeBytes", ve[0].Field)
 		ass.Equal("type", ve[0].Tag)
 	}
+}
+
+// With nested maps, "a.b.c" reads as key "a" then "b.c", or key "a.b" then "c". Both end at int,
+// so the key cannot be told apart and the pointer stops at the outer map.
+func TestTypeErrorTokens_IndexedAmbiguousMapKeyStopsAtMap(t *testing.T) {
+	ass := assert.New(t)
+
+	type nested struct {
+		M map[string]map[string]int `json:"m"`
+	}
+	ass.Equal([]string{"m"}, typeErrorTokens(reflect.TypeOf(nested{}), "m.a.b.c", intType, true))
 }

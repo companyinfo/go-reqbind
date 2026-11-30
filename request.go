@@ -62,8 +62,7 @@ func UnmarshalAndValidate(request http.Request, target any, options *Options) ([
 }
 
 // Unmarshal parses the HTTP request and stores the result in the value pointed to by the target.
-// It does not validate. A body member of the wrong JSON type is returned as an error carrying the
-// violation's Detail.
+// It does not validate.
 //
 // Deprecated: use New and Bind.
 func Unmarshal(request http.Request, target any, urlTemplate string) error {

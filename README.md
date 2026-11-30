@@ -38,7 +38,7 @@
 - ✅ **Built-in Validation**: Integrated with [go-playground/validator](https://github.com/go-playground/validator) for robust validation
 - 🎯 **Custom Validations**: Register custom validation functions, struct-level validations and aliases
 - 📝 **Nested Structures**: Handle complex nested query parameters and JSON bodies
-- 🔍 **Addressable Errors**: Every violation carries the failing rule, the wire name, and a JSON pointer, query parameter or header
+- 🔍 **Addressable Errors**: Every violation carries the failing rule, the request name, and a JSON pointer, query parameter or header
 - 🧭 **Clear Error Contract**: Client mistakes, unreadable bodies and server bugs are told apart by the return values
 - ⚡ **Long-lived Binder**: One validator per process, safe for concurrent use
 - 🏷️ **Flexible Tagging**: Use struct tags to map request data to struct fields
@@ -449,7 +449,7 @@ type ValidationError struct {
 
     Tag   string `json:"tag,omitempty"`   // the failing rule, see below
     Param string `json:"param,omitempty"` // the rule's parameter, e.g. "notify re-verify" for oneof=notify re-verify
-    Field string `json:"field,omitempty"` // the wire name of the failing field (leaf only)
+    Field string `json:"field,omitempty"` // the request name of the failing field (leaf only)
 }
 ```
 
@@ -464,7 +464,7 @@ type ValidationError struct {
 | `unknown` | A body member no field accepts (`Config.DisallowUnknownFields`), or a query key that names nothing bindable (`BindOptions.DisallowUnknownQuery`). |
 | `malformed` | A query key that does not parse, e.g. `filter[]` or `filter[a`. `Field` is empty. |
 
-**`Field`** is the wire name of the deepest struct field: the json name in the body, the goReq name for path, query and header (an untagged query field uses its Go name with the first letter lower-cased). A failing slice element, map key or map value is named after the collection that holds it (e.g. `labels`); key and value failures are told apart by `Tag`. A failure on the body container itself has an empty `Field` and the root pointer `""`. `Source` always carries the full location.
+**`Field`** is the request name of the deepest struct field: the json name in the body, the goReq name for path, query and header (an untagged query field uses its Go name with the first letter lower-cased). A failing slice element, map key or map value is named after the collection that holds it (e.g. `labels`); key and value failures are told apart by `Tag`. A failure on the body container itself has an empty `Field` and the root pointer `""`. `Source` always carries the full location.
 
 **`Source.Parameter`** for a query violation is the key as the client sent it (`page[number]`, `filter[entityId]`), even when its case differs from the Go field. Parts of the path the client did not send keep their canonical name.
 
@@ -474,7 +474,7 @@ type ValidationError struct {
 Key: '<pointer, parameter or header>' Error:Field validation for '<name>' failed on the '<tag>' tag
 ```
 
-Note that `<name>` in the default text is the **validator's** field name, which is not always the wire name in `Field`: an untagged query field shows its Go name (`'Number'` where `Field` is `number`), and a slice or map element shows the element (`'labels[a]'` where `Field` is `labels`). Set `Config.DetailFunc` to build your own text. It receives the fully populated `ValidationError`, with `Detail` holding the default text, so it can fall back to that:
+Note that `<name>` in the default text is the **validator's** field name, which is not always the request name in `Field`: an untagged query field shows its Go name (`'Number'` where `Field` is `number`), and a slice or map element shows the element (`'labels[a]'` where `Field` is `labels`). Set `Config.DetailFunc` to build your own text. It receives the fully populated `ValidationError`, with `Detail` holding the default text, so it can fall back to that:
 
 ```go
 binder, err := reqbind.New(reqbind.Config{
@@ -661,7 +661,7 @@ For example:
 
 **Body members** follow `encoding/json` rules (the `json` tag, then a case-insensitive match on the Go name).
 
-**Reported names.** Violations use wire names: the json name in the body, the `goReq` name for headers and path parameters, and for query parameters the key as the client sent it. The validator's own field name (`FieldError.Field()`, used in the default `Detail` text) prefers the `goReq` tag, then the `json` tag, then the Go name.
+**Reported names.** Violations use request names: the json name in the body, the `goReq` name for headers and path parameters, and for query parameters the key as the client sent it. The validator's own field name (`FieldError.Field()`, used in the default `Detail` text) prefers the `goReq` tag, then the `json` tag, then the Go name.
 
 ## Supported Types
 
@@ -711,13 +711,13 @@ Violations are collected across all containers in struct-field order (query keys
 
 ## Known Limits
 
-- **Body type-error pointers** come from `encoding/json`, which omits slice indexes and stops at map boundaries: `{"data":[{"attributes":{"sizeBytes":"x"}}]}` gives `/data/attributes/sizeBytes`, and `{"m":{"k":{"n":"x"}}}` gives `/m`. Pointers for rule failures and for unknown members (`Config.DisallowUnknownFields`) **do** include indexes and map keys, e.g. `/items/1/name`.
+- **Body type-error pointers** come from `encoding/json`, so they depend on the Go version you build with. Up to Go 1.26 (or with `GOEXPERIMENT=nojsonv2`), `encoding/json` omits slice indexes and stops at map boundaries: `{"data":[{"attributes":{"sizeBytes":"x"}}]}` gives `/data/attributes/sizeBytes`, and `{"m":{"k":{"n":"x"}}}` gives `/m`. From Go 1.27 the same inputs give `/data/0/attributes/sizeBytes` and `/m/k/n`; the pointer still stops at a map when a key containing `.` can be read more than one way. Pointers for rule failures and for unknown members (`Config.DisallowUnknownFields`) **always** include indexes and map keys, e.g. `/items/1/name`.
 - **One body decode violation.** `encoding/json` stops at the first wrong-typed (or unknown) member, so only that one is reported. Trailing data after the JSON value wins over it, as `ErrInvalidJSON`.
 - **Unparseable query pairs are dropped silently.** `net/url` drops pairs it cannot parse (bad `%` escapes, `;` separators) before Go-Reqbind sees them, so they are never reported.
 - **A path parameter can never bind as an empty string.** An empty value is treated as missing, which is a server error.
 - **A `[]Struct` query leaf is unsupported** and is a server error.
 - **`URLTemplate` matches as a prefix.** `/items/1/extra` matches `/items/:id` and binds `id=1`; segments after the template are ignored. Use `PathParam` with your router's lookup when you need exact matching.
-- **The default `Detail` text uses the validator's field name** (the Go name for untagged query fields, `labels[a]` for elements), not the wire name in `Field`. Use `DetailFunc` if that matters.
+- **The default `Detail` text uses the validator's field name** (the Go name for untagged query fields, `labels[a]` for elements), not the request name in `Field`. Use `DetailFunc` if that matters.
 
 ## Examples
 

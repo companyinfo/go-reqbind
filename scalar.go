@@ -22,18 +22,16 @@ import (
 	"strconv"
 )
 
-// errInvalidScalar marks a value the client sent that does not convert to its field's type. Any
-// other error from setScalar means the field's type cannot be bound at all.
+// errInvalidScalar means the client sent a value that does not convert to the field type.
 var errInvalidScalar = errors.New("reqbind: value does not convert to the field type")
 
 var textUnmarshalerType = reflect.TypeOf((*encoding.TextUnmarshaler)(nil)).Elem()
 
-// setScalar converts raw into field. The field is left untouched when conversion fails.
+// setScalar converts a path, query or header value into field.
 func setScalar(field reflect.Value, raw string) error {
 	t := field.Type()
 
-	// Checked before the kinds: uuid.UUID is an array and time.Time a struct, and a custom enum
-	// may be a string or an int whose plain conversion would skip its own checks.
+	// Before the kind switch, so types like uuid.UUID and time.Time use their own parsing.
 	if isTextUnmarshaler(t) {
 		v := reflect.New(t)
 		if err := v.Interface().(encoding.TextUnmarshaler).UnmarshalText([]byte(raw)); err != nil {
@@ -82,8 +80,7 @@ func setScalar(field reflect.Value, raw string) error {
 	return nil
 }
 
-// setSlice converts each of raws into a new element of the slice field. A nil raws sets the field
-// to nil. The field is left untouched when any element fails.
+// setSlice converts each of raws into an element of the slice field, e.g. for ?ids=1,2.
 func setSlice(field reflect.Value, raws []string) error {
 	if raws == nil {
 		field.Set(reflect.Zero(field.Type()))
@@ -103,8 +100,7 @@ func isTextUnmarshaler(t reflect.Type) bool {
 	return reflect.PointerTo(t).Implements(textUnmarshalerType)
 }
 
-// sourceViolation reports a client mistake in a path, query or header value: a value setScalar
-// rejected (Tag "type"), or a query key that is unknown or malformed.
+// sourceViolation builds the violation for a bad path, query or header value.
 func sourceViolation(loc fieldLocation, tag string, detailFunc func(ValidationError) string) ValidationError {
 	e := ValidationError{Tag: tag, Field: loc.field}
 	key := loc.parameter()

@@ -57,10 +57,8 @@ type ValidationError struct {
 	// Param is the rule's parameter, e.g. "a b" for "oneof=a b". Empty for rules without one.
 	Param string `json:"param,omitempty"`
 
-	// Field is the wire name of the failing field: the json name in the body, the goReq name for
-	// path, query and header (an untagged query field uses its Go name with the first letter
-	// lower-cased). It is the leaf name only; Source holds the full location. A failing slice
-	// element or map key or value is named after the collection holding it.
+	// Field is the name of the failing field as used in the request, e.g. "sizeBytes". Source holds
+	// the full location.
 	Field string `json:"field,omitempty"`
 }
 
@@ -71,9 +69,7 @@ func (v *CustomValidator) Validate(input any) ([]ValidationError, error) {
 	return validateStruct(v.Validator, input, nil, nil)
 }
 
-// validateStruct runs v on input and converts its field errors into ValidationErrors. A nil
-// detailFunc keeps the default Detail text. names, which may be nil, renames query locations to
-// the keys the client sent.
+// validateStruct runs the validator and converts its errors into ValidationErrors.
 func validateStruct(v *validator.Validate, input any, detailFunc func(ValidationError) string, names queryNames) ([]ValidationError, error) {
 	err := v.Struct(input)
 	if err == nil {
@@ -97,8 +93,7 @@ func validateStruct(v *validator.Validate, input any, detailFunc func(Validation
 	return validationErrors, nil
 }
 
-// handleValidationError converts a single field error into a structured ValidationError. The
-// source is decided only by the goReq tag of the top-level container the field sits in.
+// handleValidationError converts one validator error into a ValidationError.
 func handleValidationError(input any, fieldError validator.FieldError, detailFunc func(ValidationError) string, names queryNames) (*ValidationError, error) {
 	loc, err := locateField(input, fieldError.StructNamespace(), names)
 	if err != nil {
@@ -108,8 +103,6 @@ func handleValidationError(input any, fieldError validator.FieldError, detailFun
 	e := &ValidationError{
 		Tag:   fieldError.Tag(),
 		Param: fieldError.Param(),
-		// From the walker, not fieldError.Field(): the validator's name function cannot see the
-		// container, so it misnames untagged query fields.
 		Field: loc.field,
 	}
 	var key string
@@ -126,7 +119,6 @@ func handleValidationError(input any, fieldError validator.FieldError, detailFun
 	default:
 		key = loc.parameter()
 	}
-	// The default text is kept byte-identical to earlier releases so existing callers see no change.
 	e.Detail = createDetail(fieldError, key)
 	if detailFunc != nil {
 		e.Detail = detailFunc(*e)

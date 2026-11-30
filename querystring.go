@@ -31,8 +31,7 @@ import (
 // malformedTag is the Tag of a query key that does not follow the bracket notation.
 const malformedTag = "malformed"
 
-// queryStringPattern matches a bracket-notation key such as filter[entity_id][v2]: a name and one
-// or more non-empty bracketed inner keys, all made of letters, digits, "_" and "-".
+// queryStringPattern matches bracket keys such as filter[entity_id][v2].
 var queryStringPattern = regexp.MustCompile(`^[A-Za-z0-9_-]+(\[[A-Za-z0-9_-]+])+$`)
 
 var (
@@ -48,7 +47,7 @@ var (
 	ErrEmptyQueryParam = errors.New("empty query param")
 )
 
-// errUnknownQueryKey marks a well-formed key that names nothing bindable in a query container.
+// errUnknownQueryKey means a query key matches no field.
 var errUnknownQueryKey = errors.New("reqbind: unknown query key")
 
 // ParsedQueryString represents a parsed and categorized query string parameter.
@@ -58,13 +57,11 @@ type ParsedQueryString struct {
 	Values    []string
 }
 
-// queryNames maps the canonical tokens of each bound query key, and of each of its prefixes, to
-// the tokens the client sent, so a rule failure can be reported under the name the client used.
-// One is built per Bind call and is never shared.
+// queryNames remembers query keys as the client sent them, so violations use those names, e.g.
+// "Page" rather than "page".
 type queryNames map[string][]string
 
-// record notes that sent was bound to the field canonical names inside the named container. A
-// later key for the same field replaces an earlier one, as its value does.
+// record stores the names the client sent for a bound key.
 func (n queryNames) record(container string, canonical, sent []string) {
 	if n == nil {
 		return
@@ -74,8 +71,7 @@ func (n queryNames) record(container string, canonical, sent []string) {
 	}
 }
 
-// resolve replaces the longest prefix of tokens the client sent with the names it used. Tokens
-// beyond that prefix, e.g. a field the client did not send, keep their canonical name.
+// resolve swaps field names for the names the client sent, where known.
 func (n queryNames) resolve(container string, tokens []string) []string {
 	for i := len(tokens); i > 0; i-- {
 		if sent, ok := n[queryNamesKey(container, tokens[:i])]; ok {
@@ -86,7 +82,7 @@ func (n queryNames) resolve(container string, tokens []string) []string {
 }
 
 func queryNamesKey(container string, tokens []string) string {
-	// NUL cannot appear in a Go field name and is unlikely in a key; it only has to keep tokens apart.
+	// NUL separates the tokens; it cannot appear in a Go field name.
 	return container + "\x00" + strings.Join(tokens, "\x00")
 }
 
@@ -96,10 +92,7 @@ type queryContainer struct {
 	value reflect.Value
 }
 
-// decodeQueryParams binds every query key into the first container that resolves it. Keys are
-// visited in sorted order, so violations come back in a stable order. A malformed key is always
-// a violation; a key no container resolves is one only when s.disallowUnknownQuery is set, and is
-// ignored otherwise. With no containers every key is unknown.
+// decodeQueryParams binds the query string into the query fields and returns its violations.
 func decodeQueryParams(query url.Values, containers []queryContainer, s decodeSettings, names queryNames) ([]ValidationError, error) {
 	var violations []ValidationError
 	for _, key := range slices.Sorted(maps.Keys(query)) {
@@ -134,8 +127,7 @@ func decodeQueryParams(query url.Values, containers []queryContainer, s decodeSe
 	return violations, nil
 }
 
-// parseQueryString splits a query key into its name and bracketed inner keys. A key that is empty,
-// or that holds a bracket but does not follow queryStringPattern, gives ErrMalformedQueryString.
+// parseQueryString splits a key like "filter[a][b]" into "filter" and ["a", "b"].
 func parseQueryString(key string, values []string) (*ParsedQueryString, error) {
 	if key == "" {
 		return nil, ErrMalformedQueryString
@@ -148,7 +140,6 @@ func parseQueryString(key string, values []string) (*ParsedQueryString, error) {
 		return nil, ErrMalformedQueryString
 	}
 
-	// The pattern guarantees the shape name[a][b]…[z], so this cannot produce empty keys.
 	name, rest, _ := strings.Cut(key, "[")
 	pqs.Key = name
 	pqs.InnerKeys = strings.Split(strings.TrimSuffix(rest, "]"), "][")
@@ -160,8 +151,7 @@ func (p *ParsedQueryString) names() []string {
 	return append([]string{p.Key}, p.InnerKeys...)
 }
 
-// queryPath is where a query key binds within a container: the struct field index at each level
-// (pointers in between are followed) and, when it ends in a map, the key within that map.
+// queryPath is where a query key binds, as found by resolveQueryPath.
 type queryPath struct {
 	indexes   []int
 	inMap     bool
@@ -170,9 +160,7 @@ type queryPath struct {
 	field     string
 }
 
-// bindQueryKey resolves pqs against the container and binds its value there. The returned location
-// names the key as the client sent it, for reporting a conversion failure. A key that names
-// nothing bindable gives errUnknownQueryKey and leaves the container untouched.
+// bindQueryKey stores the value of one query key in its field.
 func bindQueryKey(pqs *ParsedQueryString, c queryContainer, names queryNames) (fieldLocation, error) {
 	sent := pqs.names()
 	path, err := resolveQueryPath(c.value.Type(), sent)
@@ -211,10 +199,8 @@ func bindQueryKey(pqs *ParsedQueryString, c queryContainer, names queryNames) (f
 	return loc, setScalar(field, strings.Join(pqs.Values, ","))
 }
 
-// resolveQueryPath follows the names a client sent through t. Each name selects a struct field,
-// except that the last one may be a key in a map. errUnknownQueryKey means the names lead nowhere
-// a value can be stored: no such field, an inner key on a scalar, a map without exactly one key
-// after it, or a path ending at a struct.
+// resolveQueryPath finds the field a query key binds to, e.g. ["filter", "status"] →
+// Filter.Status. It returns errUnknownQueryKey when there is none.
 func resolveQueryPath(t reflect.Type, names []string) (queryPath, error) {
 	var p queryPath
 	for i, name := range names {
@@ -225,7 +211,7 @@ func resolveQueryPath(t reflect.Type, names []string) (queryPath, error) {
 			if !ok {
 				return p, errUnknownQueryKey
 			}
-			token, _ := queryWireName(sf)
+			token, _ := queryRequestName(sf)
 			p.indexes = append(p.indexes, sf.Index[0])
 			p.canonical = append(p.canonical, token)
 			p.field = token
@@ -255,8 +241,7 @@ func resolveQueryPath(t reflect.Type, names []string) (queryPath, error) {
 	return p, nil
 }
 
-// queryFieldByName finds the exported field of t whose goReq name is name, or whose Go name is
-// name Title-cased. A field tagged goReq:"-" is never bound.
+// queryFieldByName finds a field by its goReq tag or Go name, e.g. "page" → Page.
 func queryFieldByName(t reflect.Type, name string) (reflect.StructField, bool) {
 	title := cases.Title(language.English, cases.NoLower).String(name)
 	for i := 0; i < t.NumField(); i++ {
@@ -286,8 +271,7 @@ func allocPointers(v reflect.Value) (reflect.Value, error) {
 	return v, nil
 }
 
-// setMapValue stores raw under key in the map field, allocating the map when it is nil. An
-// interface element, e.g. map[string]any, receives raw as a string.
+// setMapValue stores raw under key in a map field, creating the map if needed.
 func setMapValue(field reflect.Value, key, raw string) error {
 	t := field.Type()
 	elem := reflect.New(t.Elem()).Elem()

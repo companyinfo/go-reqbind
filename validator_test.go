@@ -73,7 +73,7 @@ func TestBind_DefaultDetailText(t *testing.T) {
 	}
 }
 
-func TestBind_RuleAndWireNameReported(t *testing.T) {
+func TestBind_RuleAndRequestNameReported(t *testing.T) {
 	ass := assert.New(t)
 
 	ve := bindDetailTestRequest(t, Config{})

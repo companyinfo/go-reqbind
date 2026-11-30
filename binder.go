@@ -24,54 +24,44 @@ import (
 	"github.com/go-playground/validator/v10"
 )
 
-// Config holds the settings a Binder is built with. It is read once by New.
+// Config configures a Binder; see New.
 type Config struct {
 	// CustomValidations maps validation tags to their functions.
 	CustomValidations map[string]validator.Func
 
-	// RegisterValidator, when set, is called by New with the binder's validator so callers can
-	// register struct-level validations, aliases or anything else the validator supports.
-	// A non-nil error makes New fail with that error.
+	// RegisterValidator lets callers set up the validator further, e.g. struct-level validations.
 	RegisterValidator func(*validator.Validate) error
 
-	// DetailFunc, when set, builds the Detail of every validation failure. It receives the
-	// ValidationError with Tag, Param, Field and Source filled in, and Detail holding the default
-	// text, so it can return that for rules it does not reword.
+	// DetailFunc overrides the Detail text of every violation. Detail holds the default text when
+	// it is called.
 	DetailFunc func(ValidationError) string
 
-	// MaxBodyBytes caps the request body. A larger body makes Bind return ErrBodyTooLarge. Zero
-	// means no limit.
+	// MaxBodyBytes caps the request body size (ErrBodyTooLarge). Zero means no limit.
 	MaxBodyBytes int64
 
-	// DisallowUnknownFields makes a body member that no field accepts a violation with Tag
-	// "unknown", instead of being ignored.
+	// DisallowUnknownFields reports body members that match no field, with Tag "unknown".
 	DisallowUnknownFields bool
 }
 
-// BindOptions holds per-request settings for Bind. A nil *BindOptions means all defaults.
+// BindOptions holds per-request settings for Bind. nil means defaults.
 type BindOptions struct {
-	// PathParam returns the value of the named path parameter, e.g. gin's ctx.Param. It takes
-	// precedence over URLTemplate. An empty result means the route does not supply the
-	// parameter, which makes Bind fail with a server error, so an empty segment cannot be bound.
+	// PathParam returns a path parameter by name, e.g. gin's ctx.Param. It takes precedence over
+	// URLTemplate.
 	PathParam func(name string) string
 
-	// URLTemplate is the route template (e.g. "/users/:id") used to extract path parameters
-	// from r.URL.Path when PathParam is nil. A parameter the template does not name, an empty
-	// segment, or a path that does not match the template makes Bind fail with a server error.
+	// URLTemplate is the route template, e.g. "/users/:id", used to read path parameters from
+	// r.URL.Path when PathParam is nil.
 	URLTemplate string
 
-	// RestoreBody puts the bytes Bind read back on r.Body, so a later reader still sees them.
+	// RestoreBody puts the body back on r.Body after Bind reads it.
 	RestoreBody bool
 
-	// EmptyBodyIsZero binds an empty body as the zero value and still validates it, instead of
-	// returning ErrEmptyBody. A body container tagged goReq:"body,omitempty" always behaves so.
+	// EmptyBodyIsZero binds an empty body as the zero value instead of returning ErrEmptyBody.
+	// goReq:"body,omitempty" does the same for a single field.
 	EmptyBodyIsZero bool
 
-	// DisallowUnknownQuery makes a query key that no query field accepts a violation with Tag
-	// "unknown" and the key as sent in Source.Parameter, instead of being ignored. A key is
-	// unknown when it names no field, puts an inner key on a value that has none, addresses a
-	// struct or a map rather than a value inside it, or names a field tagged goReq:"-". A
-	// malformed key (an empty or unbalanced bracket) is always a violation, with Tag "malformed".
+	// DisallowUnknownQuery reports query keys that match no field, with Tag "unknown". Malformed
+	// keys, e.g. "a[", are always reported, with Tag "malformed".
 	DisallowUnknownQuery bool
 }
 
@@ -87,21 +77,20 @@ type decodeSettings struct {
 	detailFunc            func(ValidationError) string
 }
 
-// Binder decodes HTTP requests into structs and validates them. Build one with New and reuse it:
+// Binder decodes HTTP requests into structs and validates them. Build one with New and reuse it;
 // it is safe for concurrent use.
 type Binder struct {
-	// The validator caches struct metadata per type, so building it once per process is the point.
 	validate              *validator.Validate
 	detailFunc            func(ValidationError) string
 	maxBodyBytes          int64
 	disallowUnknownFields bool
 }
 
-// New builds a Binder with a single validator configured from cfg.
+// New builds a Binder from cfg.
 func New(cfg Config) (*Binder, error) {
 	v := validator.New(validator.WithRequiredStructEnabled())
 
-	// Must happen before the validator is first used, so FieldError.Field() reports wire names.
+	// Must be registered before the validator is first used.
 	v.RegisterTagNameFunc(validatorFieldName)
 
 	for tag, fn := range cfg.CustomValidations {
@@ -124,17 +113,11 @@ func New(cfg Config) (*Binder, error) {
 	}, nil
 }
 
-// Bind decodes r into target, which must be a pointer to a struct, and validates the result.
+// Bind decodes r into target, a pointer to a struct, and validates it.
 //
-// Client mistakes are returned as violations with a nil error: rule failures; a path, query or
-// header value that does not convert to its field's type; a malformed query key or (with
-// DisallowUnknownQuery) an unknown one; and a body member of the wrong JSON type or (with
-// DisallowUnknownFields) an unknown one. A query violation names the key as the client sent it. Every conversion failure is reported, but
-// encoding/json stops at the first bad member, so a body yields at most one. Rules are not run
-// while any conversion failure exists. ErrEmptyBody, ErrInvalidJSON and ErrBodyTooLarge mean the
-// body is unreadable. Any other error is a server fault: the target is unusable (including a
-// validate tag that was never registered), or the route does not supply a path parameter the
-// target declares.
+// Client mistakes (failed rules, values of the wrong type, unknown or malformed keys) are returned
+// as violations with a nil error. ErrEmptyBody, ErrInvalidJSON and ErrBodyTooLarge mean the body
+// could not be read. Any other error is a mistake in the target type or the route setup.
 func (b *Binder) Bind(r *http.Request, target any, opts *BindOptions) ([]ValidationError, error) {
 	if r == nil {
 		return nil, errors.New("request must not be nil")
@@ -164,15 +147,13 @@ func (b *Binder) Bind(r *http.Request, target any, opts *BindOptions) ([]Validat
 	return b.validateTarget(target, names)
 }
 
-// undefinedValidationPrefix starts the message go-playground/validator panics with when a struct
-// uses a validate tag that was never registered.
+// undefinedValidationPrefix starts the validator's panic message for an unregistered tag.
 const undefinedValidationPrefix = "Undefined validation function"
 
 // validateTarget runs the binder's validator on target.
 func (b *Binder) validateTarget(target any, names queryNames) (violations []ValidationError, err error) {
-	// The validator panics on a validate tag it does not know and offers no way to check a
-	// struct's tags beforehand. That is a mistake in the target type, so it is turned into a
-	// server-fault error; any other panic is not ours to interpret and is raised again as is.
+	// The validator panics on an unregistered validate tag; turn that into an error. Other panics
+	// are re-raised.
 	defer func() {
 		if p := recover(); p != nil {
 			msg, ok := p.(string)
@@ -185,9 +166,8 @@ func (b *Binder) validateTarget(target any, names queryNames) (violations []Vali
 	return validateStruct(b.validate, target, b.detailFunc, names)
 }
 
-// validatorFieldName names a field for the validator. It only sees the field, not the container
-// it sits under, so it relies on goReq tags appearing outside the body and json tags inside it:
-// goReq first, then json, then the Go name (an empty result makes the validator use it).
+// validatorFieldName names fields in the validator's error texts: the goReq tag, else the json
+// tag, else the Go name.
 func validatorFieldName(fld reflect.StructField) string {
 	if name := tagName(fld, GoReqTag); name != "" && name != "-" {
 		return name
@@ -198,11 +178,8 @@ func validatorFieldName(fld reflect.StructField) string {
 	return ""
 }
 
-// decodeRequest dispatches each top-level field of target to the decoder named by its goReq tag.
-// The body is read at most once, however many body containers there are, and the query string is
-// decoded once, against all query containers together, where the first of them sits. Client
-// mistakes are collected across all containers; any other error stops decoding. The returned
-// queryNames hold the query keys as the client sent them.
+// decodeRequest is the decoding half of Bind: it fills each top-level field of target from the
+// request part its goReq tag names.
 func decodeRequest(r *http.Request, target any, s decodeSettings) ([]ValidationError, queryNames, error) {
 	v := reflect.ValueOf(target)
 
@@ -227,7 +204,7 @@ func decodeRequest(r *http.Request, target any, s decodeSettings) ([]ValidationE
 	queryDecoded := false
 	decodeQuery := func() error {
 		queryDecoded = true
-		// A request without a URL, e.g. one built by hand, has no query values to bind.
+		// Requests built by hand may have no URL.
 		if r.URL == nil {
 			return nil
 		}
@@ -274,7 +251,7 @@ func decodeRequest(r *http.Request, target any, s decodeSettings) ([]ValidationE
 		}
 	}
 
-	// Without a query container the query is only looked at to report unknown keys on request.
+	// No query field: the query is only checked for unknown keys.
 	if !queryDecoded && s.disallowUnknownQuery {
 		if err := decodeQuery(); err != nil {
 			return nil, nil, err
@@ -284,7 +261,7 @@ func decodeRequest(r *http.Request, target any, s decodeSettings) ([]ValidationE
 	return violations, names, nil
 }
 
-// hasTagOption reports whether the tag under key lists option after its name.
+// hasTagOption reports whether a tag has an option, e.g. "omitempty" in goReq:"body,omitempty".
 func hasTagOption(sf reflect.StructField, key, option string) bool {
 	_, opts, _ := strings.Cut(sf.Tag.Get(key), ",")
 	for opts != "" {

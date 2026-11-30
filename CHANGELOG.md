@@ -23,7 +23,7 @@ entry points keep their signatures as deprecated wrappers, but several behaviour
 - `ValidationError` gains `Tag`, `Param` and `Field` (JSON `tag`, `param`, `field`, all
   `omitempty`, so the `{detail, source}` shape is unchanged when they are empty). `Tag` is the
   validator tag, `type` for a value that does not convert, `unknown` for an unknown query key or
-  body member, and `malformed` for a query key that does not parse. `Field` is the wire name.
+  body member, and `malformed` for a query key that does not parse. `Field` is the request name.
 - Sentinel errors `ErrEmptyBody`, `ErrInvalidJSON` and `ErrBodyTooLarge` for unreadable bodies,
   wrapped with `%w` around their cause.
 - The error contract: a `nil` error with violations means the client is at fault; a sentinel
@@ -44,12 +44,12 @@ entry points keep their signatures as deprecated wrappers, but several behaviour
 - **Default `Detail` text is kept in the v0.1.0 format**
   (`Key: '…' Error:Field validation for '…' failed on the '…' tag`), so callers comparing it see
   no difference in format. It uses the validator's field name, so an untagged query field shows
-  its Go name (`'Number'`) and an element shows `labels[a]`, while `Field` and `Source` carry wire
+  its Go name (`'Number'`) and an element shows `labels[a]`, while `Field` and `Source` carry request
   names. Set `Config.DetailFunc` for your own text.
 - **Query `Source.Parameter` is now the key as the client sent it**, resolved through goReq
   tags, instead of Go field names: `Filter[User][Name]` is now `filter[user][name]`, and
   `Filter[User][Profile][FirstName]` is now `filter[user][profile][firstName]`.
-- **The field name in `Detail` is now the wire name** where the validator has one: the json
+- **The field name in `Detail` is now the request name** where the validator has one: the json
   name for body fields (`'Name'` is now `'name'`) and the goReq name elsewhere.
 - **`UnmarshalAndValidate` returns a wrong-typed body member as a violation** (`Tag: "type"`,
   with its pointer) and a `nil` error, instead of the raw `encoding/json` error. Undecodable
@@ -74,7 +74,7 @@ entry points keep their signatures as deprecated wrappers, but several behaviour
 - The source of a violation (`Pointer`, `Parameter` or `Header`) is decided only by the
   top-level container's `goReq` tag.
 - The validator's field-name function prefers the goReq name, then the json name, then the Go
-  name, so `FieldError.Field()` reports wire names.
+  name, so `FieldError.Field()` reports request names.
 - **A repeated query key on a slice field binds every value** (`?ids=1&ids=2` → `[1 2]`), where
   v0.1.0 kept only the first; a bad element in a later value is now a `type` violation.
 - `New` (and so `UnmarshalAndValidate`) reports a bad custom validation registration before
@@ -119,9 +119,11 @@ entry points keep their signatures as deprecated wrappers, but several behaviour
 
 ### Known limits
 
-- A body type-error pointer has no slice indexes and stops at maps
-  (`{"data":[{"attributes":{"sizeBytes":"x"}}]}` → `/data/attributes/sizeBytes`,
-  `{"m":{"k":{"n":"x"}}}` → `/m`); unknown-member and rule-failure pointers do include indexes.
+- Built with Go 1.26 or earlier (or `GOEXPERIMENT=nojsonv2`), a body type-error pointer has no
+  slice indexes and stops at maps (`{"data":[{"attributes":{"sizeBytes":"x"}}]}` →
+  `/data/attributes/sizeBytes`, `{"m":{"k":{"n":"x"}}}` → `/m`). From Go 1.27 it includes them
+  (`/data/0/attributes/sizeBytes`, `/m/k/n`), except at a map key containing `.` that leaves more
+  than one reading. Unknown-member and rule-failure pointers always include indexes.
 - Only the first body type error is reported, because `encoding/json` stops there.
 - `net/url` silently drops query pairs it cannot parse, so these are never reported.
 - A path parameter can never bind as an empty string.
