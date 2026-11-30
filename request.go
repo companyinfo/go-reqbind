@@ -15,6 +15,7 @@
 package reqbind
 
 import (
+	"errors"
 	"net/http"
 
 	"github.com/go-playground/validator/v10"
@@ -61,9 +62,17 @@ func UnmarshalAndValidate(request http.Request, target any, options *Options) ([
 }
 
 // Unmarshal parses the HTTP request and stores the result in the value pointed to by the target.
-// It does not validate.
+// It does not validate. A body member of the wrong JSON type is returned as an error carrying the
+// violation's Detail.
 //
 // Deprecated: use New and Bind.
 func Unmarshal(request http.Request, target any, urlTemplate string) error {
-	return decodeRequest(&request, target, urlTemplate)
+	violations, err := decodeRequest(&request, target, decodeSettings{urlTemplate: urlTemplate})
+	if err != nil {
+		return err
+	}
+	if len(violations) > 0 {
+		return errors.New(violations[0].Detail)
+	}
+	return nil
 }

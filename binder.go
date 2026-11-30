@@ -19,6 +19,7 @@ import (
 	"fmt"
 	"net/http"
 	"reflect"
+	"strings"
 
 	"github.com/go-playground/validator/v10"
 )
@@ -37,20 +38,47 @@ type Config struct {
 	// ValidationError with Tag, Param, Field and Source filled in, and Detail holding the default
 	// text, so it can return that for rules it does not reword.
 	DetailFunc func(ValidationError) string
+
+	// MaxBodyBytes caps the request body. A larger body makes Bind return ErrBodyTooLarge. Zero
+	// means no limit.
+	MaxBodyBytes int64
+
+	// DisallowUnknownFields makes a body member that no field accepts a violation with Tag
+	// "unknown", instead of being ignored.
+	DisallowUnknownFields bool
 }
 
 // BindOptions holds per-request settings for Bind. A nil *BindOptions means all defaults.
 type BindOptions struct {
 	// URLTemplate is the route template (e.g. "/users/:id") used to extract path parameters.
 	URLTemplate string
+
+	// RestoreBody puts the bytes Bind read back on r.Body, so a later reader still sees them.
+	RestoreBody bool
+
+	// EmptyBodyIsZero binds an empty body as the zero value and still validates it, instead of
+	// returning ErrEmptyBody. A body container tagged goReq:"body,omitempty" always behaves so.
+	EmptyBodyIsZero bool
+}
+
+// decodeSettings is everything the decoders need from Config and BindOptions.
+type decodeSettings struct {
+	urlTemplate           string
+	maxBodyBytes          int64
+	disallowUnknownFields bool
+	restoreBody           bool
+	emptyBodyIsZero       bool
+	detailFunc            func(ValidationError) string
 }
 
 // Binder decodes HTTP requests into structs and validates them. Build one with New and reuse it:
 // it is safe for concurrent use.
 type Binder struct {
 	// The validator caches struct metadata per type, so building it once per process is the point.
-	validate   *validator.Validate
-	detailFunc func(ValidationError) string
+	validate              *validator.Validate
+	detailFunc            func(ValidationError) string
+	maxBodyBytes          int64
+	disallowUnknownFields bool
 }
 
 // New builds a Binder with a single validator configured from cfg.
@@ -72,25 +100,43 @@ func New(cfg Config) (*Binder, error) {
 		}
 	}
 
-	return &Binder{validate: v, detailFunc: cfg.DetailFunc}, nil
+	return &Binder{
+		validate:              v,
+		detailFunc:            cfg.DetailFunc,
+		maxBodyBytes:          cfg.MaxBodyBytes,
+		disallowUnknownFields: cfg.DisallowUnknownFields,
+	}, nil
 }
 
 // Bind decodes r into target, which must be a pointer to a struct, and validates the result.
 //
-// Validation failures are returned as violations with a nil error. Any non-nil error means the
-// request could not be decoded or the target is unusable; validation is then skipped.
+// Client mistakes are returned as violations with a nil error: rule failures, and a body member
+// of the wrong JSON type or (with DisallowUnknownFields) an unknown one. encoding/json stops at
+// the first such member, so a body yields at most one, and rules are then not run. ErrEmptyBody,
+// ErrInvalidJSON and ErrBodyTooLarge mean the body is unreadable. Any other error means the
+// target is unusable.
 func (b *Binder) Bind(r *http.Request, target any, opts *BindOptions) ([]ValidationError, error) {
 	if r == nil {
 		return nil, errors.New("request must not be nil")
 	}
 
-	var urlTemplate string
+	s := decodeSettings{
+		maxBodyBytes:          b.maxBodyBytes,
+		disallowUnknownFields: b.disallowUnknownFields,
+		detailFunc:            b.detailFunc,
+	}
 	if opts != nil {
-		urlTemplate = opts.URLTemplate
+		s.urlTemplate = opts.URLTemplate
+		s.restoreBody = opts.RestoreBody
+		s.emptyBodyIsZero = opts.EmptyBodyIsZero
 	}
 
-	if err := decodeRequest(r, target, urlTemplate); err != nil {
+	violations, err := decodeRequest(r, target, s)
+	if err != nil {
 		return nil, err
+	}
+	if len(violations) > 0 {
+		return violations, nil
 	}
 
 	return validateStruct(b.validate, target, b.detailFunc)
@@ -110,41 +156,68 @@ func validatorFieldName(fld reflect.StructField) string {
 }
 
 // decodeRequest dispatches each top-level field of target to the decoder named by its goReq tag.
-func decodeRequest(r *http.Request, target any, urlTemplate string) error {
+// The body is read at most once, however many body containers there are.
+func decodeRequest(r *http.Request, target any, s decodeSettings) ([]ValidationError, error) {
 	v := reflect.ValueOf(target)
 
 	if v.Kind() != reflect.Ptr || v.Elem().Kind() != reflect.Struct {
-		return errors.New("target must be a pointer to a struct")
+		return nil, errors.New("target must be a pointer to a struct")
 	}
 
 	v = v.Elem()
 	t := v.Type()
 
+	var body []byte
+	bodyRead := false
+
 	for i := 0; i < v.NumField(); i++ {
 		field := v.Field(i)
+		sf := t.Field(i)
 
-		switch t.Field(i).Tag.Get(GoReqTag) {
+		switch goReqName(sf) {
 		case HeaderTag:
 			if err := decodeHeaders(lowercaseHeaders(r.Header), field); err != nil {
-				return err
+				return nil, err
 			}
 
 		case QueryParamTag:
 			if err := decodeQueryParams(r.URL.Query(), field); err != nil {
-				return err
+				return nil, err
 			}
 
 		case PathParamTag:
-			if err := decodePathParams(*r, field, urlTemplate); err != nil {
-				return err
+			if err := decodePathParams(*r, field, s.urlTemplate); err != nil {
+				return nil, err
 			}
 
 		case BodyTag:
-			if err := decodeBody(*r, field); err != nil {
-				return err
+			if !bodyRead {
+				var err error
+				if body, err = readBody(r, s); err != nil {
+					return nil, err
+				}
+				bodyRead = true
+			}
+			emptyIsZero := s.emptyBodyIsZero || hasTagOption(sf, GoReqTag, "omitempty")
+			violations, err := decodeBody(body, field, emptyIsZero, s)
+			if err != nil || len(violations) > 0 {
+				return violations, err
 			}
 		}
 	}
 
-	return nil
+	return nil, nil
+}
+
+// hasTagOption reports whether the tag under key lists option after its name.
+func hasTagOption(sf reflect.StructField, key, option string) bool {
+	_, opts, _ := strings.Cut(sf.Tag.Get(key), ",")
+	for opts != "" {
+		var o string
+		o, opts, _ = strings.Cut(opts, ",")
+		if o == option {
+			return true
+		}
+	}
+	return false
 }
