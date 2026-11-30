@@ -19,7 +19,6 @@ import (
 	"fmt"
 	"net/http"
 	"reflect"
-	"strings"
 
 	"github.com/go-playground/validator/v10"
 )
@@ -52,14 +51,8 @@ type Binder struct {
 func New(cfg Config) (*Binder, error) {
 	v := validator.New(validator.WithRequiredStructEnabled())
 
-	// Must happen before the validator is first used, so every reported field carries its goReq name.
-	v.RegisterTagNameFunc(func(fld reflect.StructField) string {
-		name := strings.SplitN(fld.Tag.Get(GoReqTag), ",", 2)[0]
-		if name == "-" {
-			return fld.Name
-		}
-		return name
-	})
+	// Must happen before the validator is first used, so FieldError.Field() reports wire names.
+	v.RegisterTagNameFunc(validatorFieldName)
 
 	for tag, fn := range cfg.CustomValidations {
 		if err := v.RegisterValidation(tag, fn); err != nil {
@@ -95,6 +88,19 @@ func (b *Binder) Bind(r *http.Request, target any, opts *BindOptions) ([]Validat
 	}
 
 	return validateStruct(b.validate, target)
+}
+
+// validatorFieldName names a field for the validator. It only sees the field, not the container
+// it sits under, so it relies on goReq tags appearing outside the body and json tags inside it:
+// goReq first, then json, then the Go name (an empty result makes the validator use it).
+func validatorFieldName(fld reflect.StructField) string {
+	if name := tagName(fld, GoReqTag); name != "" && name != "-" {
+		return name
+	}
+	if name := tagName(fld, JSONTag); name != "-" {
+		return name
+	}
+	return ""
 }
 
 // decodeRequest dispatches each top-level field of target to the decoder named by its goReq tag.
