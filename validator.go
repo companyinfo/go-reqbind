@@ -26,30 +26,22 @@ import (
 const fieldErrMsg = "Key: '%s' Error:Field validation for '%s' failed on the '%s' tag"
 
 // CustomValidator wraps the go-playground validator with custom validation support.
+//
+// Deprecated: use New and Bind.
 type CustomValidator struct {
 	Validator *validator.Validate
 }
 
 // NewCustomValidator creates a new CustomValidator and registers the provided custom validation functions.
+//
+// Deprecated: use New and Bind.
 func NewCustomValidator(customValidations map[string]validator.Func) (*CustomValidator, error) {
-	v := validator.New(validator.WithRequiredStructEnabled())
-
-	for tag, fn := range customValidations {
-		if err := v.RegisterValidation(tag, fn); err != nil {
-			return nil, fmt.Errorf("error registering validation '%s': %w", tag, err)
-		}
+	b, err := New(Config{CustomValidations: customValidations})
+	if err != nil {
+		return nil, err
 	}
 
-	// Use the goReq tag value instead of the struct field name.
-	v.RegisterTagNameFunc(func(fld reflect.StructField) string {
-		name := strings.SplitN(fld.Tag.Get(GoReqTag), ",", 2)[0]
-		if name == "-" {
-			return fld.Name
-		}
-		return name
-	})
-
-	return &CustomValidator{Validator: v}, nil
+	return &CustomValidator{Validator: b.validate}, nil
 }
 
 // ValidationError represents a structured validation error returned by the Validate function.
@@ -63,20 +55,25 @@ type ValidationError struct {
 }
 
 // Validate validates the exposed fields of the given struct, including nested structs.
+//
+// Deprecated: use New and Bind.
 func (v *CustomValidator) Validate(input any) ([]ValidationError, error) {
-	err := v.Validator.Struct(input)
+	return validateStruct(v.Validator, input)
+}
+
+// validateStruct runs v on input and converts its field errors into ValidationErrors.
+func validateStruct(v *validator.Validate, input any) ([]ValidationError, error) {
+	err := v.Struct(input)
 	if err == nil {
 		return nil, nil
 	}
 
 	var validationErrors []ValidationError
 	var vErrors validator.ValidationErrors
-	// Check if the error is of type validator.ValidationErrors.
 	if !errors.As(err, &vErrors) {
 		return nil, err
 	}
 
-	// Iterate over the validation errors.
 	for _, fieldError := range vErrors {
 		ve, e := handleValidationError(input, fieldError)
 		if e != nil {
