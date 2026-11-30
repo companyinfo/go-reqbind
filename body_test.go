@@ -614,3 +614,53 @@ func TestUnmarshalAndValidate_InvalidJSONIsSentinel(t *testing.T) {
 	ass.Nil(ve)
 	assertOnlySentinel(ass, err, ErrInvalidJSON)
 }
+
+type jsonAPIUploadRequest struct {
+	Body struct {
+		Data struct {
+			Type       string `json:"type" validate:"eq=uploads"`
+			Attributes struct {
+				FileName  string `json:"fileName" validate:"required"`
+				SizeBytes int64  `json:"sizeBytes" validate:"gt=0"`
+			} `json:"attributes"`
+		} `json:"data"`
+	} `goReq:"body"`
+}
+
+func bindJSONAPIUpload(t *testing.T, body string) ([]ValidationError, error) {
+	t.Helper()
+	b, err := New(Config{})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	r := httptest.NewRequest(http.MethodPost, "/uploads", strings.NewReader(body))
+	return b.Bind(r, &jsonAPIUploadRequest{}, nil)
+}
+
+// A JSON:API document needs no special casing: rule failures point into data/attributes.
+func TestBind_JSONAPIRuleFailurePointsIntoAttributes(t *testing.T) {
+	ass := assert.New(t)
+
+	ve, err := bindJSONAPIUpload(t, `{"data":{"type":"uploads","attributes":{"fileName":"a.pdf","sizeBytes":0}}}`)
+
+	ass.NoError(err)
+	if ass.Len(ve, 1) {
+		ass.Equal("/data/attributes/sizeBytes", ve[0].Source.Pointer)
+		ass.Equal("sizeBytes", ve[0].Field)
+		ass.Equal("gt", ve[0].Tag)
+		ass.Equal("0", ve[0].Param)
+	}
+}
+
+func TestBind_JSONAPIWrongTypedMemberPointsIntoAttributes(t *testing.T) {
+	ass := assert.New(t)
+
+	ve, err := bindJSONAPIUpload(t, `{"data":{"type":"uploads","attributes":{"fileName":"a.pdf","sizeBytes":"big"}}}`)
+
+	ass.NoError(err)
+	if ass.Len(ve, 1) {
+		ass.Equal("/data/attributes/sizeBytes", ve[0].Source.Pointer)
+		ass.Equal("sizeBytes", ve[0].Field)
+		ass.Equal("type", ve[0].Tag)
+	}
+}

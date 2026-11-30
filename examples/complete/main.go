@@ -87,15 +87,21 @@ func main() {
 	// Define URL template for path parameters.
 	urlTemplate := "/api/users/:userID"
 
-	options := &reqbind.Options{
+	options := &reqbind.BindOptions{
 		URLTemplate: urlTemplate,
 	}
 
-	// Unmarshal and validate.
-	request := &CompleteRequest{}
-	validationErrors, err := reqbind.UnmarshalAndValidate(*req, request, options)
+	// Build the binder once (e.g. at startup) and reuse it for every request.
+	binder, err := reqbind.New(reqbind.Config{})
 	if err != nil {
-		log.Fatalf("Error unmarshaling request: %v", err)
+		log.Fatalf("Error building binder: %v", err)
+	}
+
+	// Bind and validate.
+	request := &CompleteRequest{}
+	validationErrors, err := binder.Bind(req, request, options)
+	if err != nil {
+		log.Fatalf("Error binding request: %v", err)
 	}
 
 	if validationErrors != nil {
