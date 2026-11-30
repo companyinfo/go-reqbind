@@ -50,7 +50,14 @@ type Config struct {
 
 // BindOptions holds per-request settings for Bind. A nil *BindOptions means all defaults.
 type BindOptions struct {
-	// URLTemplate is the route template (e.g. "/users/:id") used to extract path parameters.
+	// PathParam returns the value of the named path parameter, e.g. gin's ctx.Param. It takes
+	// precedence over URLTemplate. An empty result means the route does not supply the
+	// parameter, which makes Bind fail with a server error, so an empty segment cannot be bound.
+	PathParam func(name string) string
+
+	// URLTemplate is the route template (e.g. "/users/:id") used to extract path parameters
+	// from r.URL.Path when PathParam is nil. A parameter the template does not name, an empty
+	// segment, or a path that does not match the template makes Bind fail with a server error.
 	URLTemplate string
 
 	// RestoreBody puts the bytes Bind read back on r.Body, so a later reader still sees them.
@@ -70,6 +77,7 @@ type BindOptions struct {
 
 // decodeSettings is everything the decoders need from Config and BindOptions.
 type decodeSettings struct {
+	pathParam             func(name string) string
 	urlTemplate           string
 	maxBodyBytes          int64
 	disallowUnknownFields bool
@@ -124,7 +132,8 @@ func New(cfg Config) (*Binder, error) {
 // DisallowUnknownFields) an unknown one. A query violation names the key as the client sent it. Every conversion failure is reported, but
 // encoding/json stops at the first bad member, so a body yields at most one. Rules are not run
 // while any conversion failure exists. ErrEmptyBody, ErrInvalidJSON and ErrBodyTooLarge mean the
-// body is unreadable. Any other error means the target is unusable.
+// body is unreadable. Any other error is a server fault: the target is unusable, or the route
+// does not supply a path parameter the target declares.
 func (b *Binder) Bind(r *http.Request, target any, opts *BindOptions) ([]ValidationError, error) {
 	if r == nil {
 		return nil, errors.New("request must not be nil")
@@ -136,6 +145,7 @@ func (b *Binder) Bind(r *http.Request, target any, opts *BindOptions) ([]Validat
 		detailFunc:            b.detailFunc,
 	}
 	if opts != nil {
+		s.pathParam = opts.PathParam
 		s.urlTemplate = opts.URLTemplate
 		s.restoreBody = opts.RestoreBody
 		s.emptyBodyIsZero = opts.EmptyBodyIsZero
@@ -220,7 +230,7 @@ func decodeRequest(r *http.Request, target any, s decodeSettings) ([]ValidationE
 			}
 
 		case PathParamTag:
-			failures, err = decodePathParams(r.URL, field, s.urlTemplate)
+			failures, err = decodePathParams(r.URL, field, s.pathParam, s.urlTemplate)
 
 		case BodyTag:
 			if !bodyRead {

@@ -22,22 +22,15 @@ import (
 	"strings"
 )
 
-// decodePathParams populates struct fields from the path of u, matched against urlTemplate. It
-// returns the location of every parameter whose value does not convert to its field's type.
-func decodePathParams(u *url.URL, fieldValues reflect.Value, urlTemplate string) ([]fieldLocation, error) {
+// decodePathParams populates struct fields from the path parameters, read through pathParam when
+// it is set and otherwise from the path of u matched against urlTemplate. It returns the location
+// of every parameter whose value does not convert to its field's type.
+func decodePathParams(u *url.URL, fieldValues reflect.Value, pathParam func(string) string, urlTemplate string) ([]fieldLocation, error) {
 	if fieldValues.Kind() != reflect.Struct {
 		return nil, fmt.Errorf("decode path params: target is not a struct")
 	}
 
-	if len(urlTemplate) == 0 {
-		return nil, fmt.Errorf("decode path params: url template is not provided")
-	}
-
-	if u == nil {
-		return nil, fmt.Errorf("decode path params: request has no URL")
-	}
-
-	params, err := extractParams(u.Path, urlTemplate)
+	lookup, err := pathLookup(u, pathParam, urlTemplate)
 	if err != nil {
 		return nil, err
 	}
@@ -49,18 +42,17 @@ func decodePathParams(u *url.URL, fieldValues reflect.Value, urlTemplate string)
 			continue
 		}
 
-		pathParamValue, ok := params[pathParamName]
-		if !ok {
-			return nil, fmt.Errorf("decode path params: pathParam %s not found", pathParamName)
-		}
-
-		if pathParamValue == "" {
-			continue
-		}
-
 		field := fieldValues.Field(i)
 		if !field.CanSet() {
 			continue
+		}
+
+		// The client cannot leave a parameter out of a route that matched, so a missing one
+		// means the route and the struct disagree. An empty value counts as missing because
+		// gin's Param cannot tell the two apart.
+		pathParamValue := lookup(pathParamName)
+		if pathParamValue == "" {
+			return nil, fmt.Errorf("decode path params: route does not supply path parameter %q", pathParamName)
 		}
 
 		err := setScalar(field, pathParamValue)
@@ -72,6 +64,28 @@ func decodePathParams(u *url.URL, fieldValues reflect.Value, urlTemplate string)
 	}
 
 	return failures, nil
+}
+
+// pathLookup returns the source of path parameter values: pathParam when set, otherwise the
+// parameters urlTemplate extracts from the path of u.
+func pathLookup(u *url.URL, pathParam func(string) string, urlTemplate string) (func(string) string, error) {
+	if pathParam != nil {
+		return pathParam, nil
+	}
+
+	if urlTemplate == "" {
+		return nil, fmt.Errorf("decode path params: neither PathParam nor URLTemplate is set")
+	}
+
+	if u == nil {
+		return nil, fmt.Errorf("decode path params: request has no URL")
+	}
+
+	params, err := extractParams(u.Path, urlTemplate)
+	if err != nil {
+		return nil, err
+	}
+	return func(name string) string { return params[name] }, nil
 }
 
 // extractParams extracts the parameters based on the given URL pattern.
