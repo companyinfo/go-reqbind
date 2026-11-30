@@ -67,7 +67,7 @@ func UnmarshalAndValidate(request http.Request, target any, options *Options) ([
 //
 // Deprecated: use New and Bind.
 func Unmarshal(request http.Request, target any, urlTemplate string) error {
-	violations, err := decodeRequest(&request, target, decodeSettings{urlTemplate: urlTemplate})
+	violations, _, err := decodeRequest(&request, target, decodeSettings{urlTemplate: urlTemplate})
 	if err != nil {
 		return err
 	}

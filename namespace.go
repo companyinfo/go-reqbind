@@ -66,8 +66,9 @@ func (l fieldLocation) parameter() string {
 // locateField resolves a validator struct namespace (Go names, e.g. "Req.Body.Items[a].Name")
 // against the validated value. The value, not only the type, is walked because map keys are
 // printed unescaped inside "[…]" and may themselves contain ".", "[" or "]"; only the keys that
-// really exist in the map tell which "]" closes the key.
-func locateField(input any, structNamespace string) (fieldLocation, error) {
+// really exist in the map tell which "]" closes the key. A query location is renamed through names
+// to the keys the client sent, so far as the client sent them; names may be nil.
+func locateField(input any, structNamespace string, names queryNames) (fieldLocation, error) {
 	v := reflect.ValueOf(input)
 	for v.Kind() == reflect.Ptr || v.Kind() == reflect.Interface {
 		if v.IsNil() {
@@ -104,6 +105,9 @@ func locateField(input any, structNamespace string) (fieldLocation, error) {
 		if field == "" {
 			field = sf.Name
 		}
+	}
+	if loc.container == QueryParamTag {
+		tokens = names.resolve(sf.Name, tokens)
 	}
 	loc.tokens = tokens
 	loc.field = field
@@ -238,8 +242,9 @@ func jsonWireName(sf reflect.StructField) (string, bool) {
 	return name, true
 }
 
-// queryWireName names an untagged field the way clients address it: the query decoder matches
-// "page" to the Go field Page, so the lower-cased first letter is the name a client sends.
+// queryWireName is the canonical name of a query field: its goReq tag, else its Go name with the
+// first letter lower-cased (the query decoder matches "page" to the Go field Page). A field the
+// client sent is reported under the key as sent instead; see queryNames.
 func queryWireName(sf reflect.StructField) (string, bool) {
 	switch name := tagName(sf, GoReqTag); name {
 	case "":

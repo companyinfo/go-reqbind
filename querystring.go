@@ -28,15 +28,28 @@ import (
 	"golang.org/x/text/language"
 )
 
-// queryStringPattern defines the regex pattern for matching bracket-notation query strings.
-var queryStringPattern = regexp.MustCompile(`(?P<key>\w+)(?P<innerKeys>(\[[a-zA-Z]+])+)$`)
+// malformedTag is the Tag of a query key that does not follow the bracket notation.
+const malformedTag = "malformed"
+
+// queryStringPattern matches a bracket-notation key such as filter[entity_id][v2]: a name and one
+// or more non-empty bracketed inner keys, all made of letters, digits, "_" and "-".
+var queryStringPattern = regexp.MustCompile(`^[A-Za-z0-9_-]+(\[[A-Za-z0-9_-]+])+$`)
 
 var (
 	// ErrMalformedQueryString is returned when the query string has an invalid structure (e.g. mismatched brackets).
+	//
+	// Deprecated: Bind and the deprecated entry points report a malformed key as a ValidationError
+	// with Tag "malformed"; this error is no longer returned.
 	ErrMalformedQueryString = errors.New("invalid query string")
 	// ErrEmptyQueryParam is returned when an empty query parameter is encountered.
+	//
+	// Deprecated: an empty bracket is reported as a ValidationError with Tag "malformed"; this
+	// error is no longer returned.
 	ErrEmptyQueryParam = errors.New("empty query param")
 )
+
+// errUnknownQueryKey marks a well-formed key that names nothing bindable in a query container.
+var errUnknownQueryKey = errors.New("reqbind: unknown query key")
 
 // ParsedQueryString represents a parsed and categorized query string parameter.
 type ParsedQueryString struct {
@@ -45,141 +58,227 @@ type ParsedQueryString struct {
 	Values    []string
 }
 
-// decodeQueryParams converts query string parameters into the given struct. It returns the
-// location of every parameter whose value does not convert to its field's type. Keys are visited
-// in sorted order so the failures come back in a stable order.
-func decodeQueryParams(query url.Values, target reflect.Value) ([]fieldLocation, error) {
-	var failures []fieldLocation
+// queryNames maps the canonical tokens of each bound query key, and of each of its prefixes, to
+// the tokens the client sent, so a rule failure can be reported under the name the client used.
+// One is built per Bind call and is never shared.
+type queryNames map[string][]string
+
+// record notes that sent was bound to the field canonical names inside the named container. A
+// later key for the same field replaces an earlier one, as its value does.
+func (n queryNames) record(container string, canonical, sent []string) {
+	if n == nil {
+		return
+	}
+	for i := 1; i <= len(canonical); i++ {
+		n[queryNamesKey(container, canonical[:i])] = slices.Clone(sent[:i])
+	}
+}
+
+// resolve replaces the longest prefix of tokens the client sent with the names it used. Tokens
+// beyond that prefix, e.g. a field the client did not send, keep their canonical name.
+func (n queryNames) resolve(container string, tokens []string) []string {
+	for i := len(tokens); i > 0; i-- {
+		if sent, ok := n[queryNamesKey(container, tokens[:i])]; ok {
+			return append(slices.Clone(sent), tokens[i:]...)
+		}
+	}
+	return tokens
+}
+
+func queryNamesKey(container string, tokens []string) string {
+	// NUL cannot appear in a Go field name and is unlikely in a key; it only has to keep tokens apart.
+	return container + "\x00" + strings.Join(tokens, "\x00")
+}
+
+// queryContainer is a top-level field bound from the query string.
+type queryContainer struct {
+	name  string // the Go field name, which keys the queryNames
+	value reflect.Value
+}
+
+// decodeQueryParams binds every query key into the first container that resolves it. Keys are
+// visited in sorted order, so violations come back in a stable order. A malformed key is always
+// a violation; a key no container resolves is one only when s.disallowUnknownQuery is set, and is
+// ignored otherwise. With no containers every key is unknown.
+func decodeQueryParams(query url.Values, containers []queryContainer, s decodeSettings, names queryNames) ([]ValidationError, error) {
+	var violations []ValidationError
 	for _, key := range slices.Sorted(maps.Keys(query)) {
 		pqs, err := parseQueryString(key, query[key])
 		if err != nil {
-			return nil, err
+			loc := fieldLocation{container: QueryParamTag, tokens: []string{key}}
+			violations = append(violations, sourceViolation(loc, malformedTag, s.detailFunc))
+			continue
 		}
-		loc, err := parsedQueryToStruct(pqs, target)
-		if errors.Is(err, errInvalidScalar) {
-			failures = append(failures, loc)
-		} else if err != nil {
-			return nil, err
+
+		bound := false
+		for _, c := range containers {
+			loc, err := bindQueryKey(pqs, c, names)
+			if errors.Is(err, errUnknownQueryKey) {
+				continue
+			}
+			bound = true
+			if errors.Is(err, errInvalidScalar) {
+				violations = append(violations, sourceViolation(loc, typeTag, s.detailFunc))
+			} else if err != nil {
+				return nil, err
+			}
+			break
+		}
+
+		if !bound && s.disallowUnknownQuery {
+			sent := pqs.names()
+			loc := fieldLocation{container: QueryParamTag, tokens: []string{key}, field: sent[len(sent)-1]}
+			violations = append(violations, sourceViolation(loc, unknownTag, s.detailFunc))
 		}
 	}
-	return failures, nil
+	return violations, nil
 }
 
-// parseQueryString parses a query string key based on bracket notation.
-func parseQueryString(key string, value any) (*ParsedQueryString, error) {
-	pqs := &ParsedQueryString{}
-	// Check if it is a nested query string with bracket notation.
-	if strings.Contains(key, "[") || strings.Contains(key, "]") {
-		if !queryStringPattern.MatchString(key) {
-			return nil, ErrMalformedQueryString
-		}
-
-		// Extract the key and nested path.
-		parsed := make(map[string]string)
-		matched := queryStringPattern.FindStringSubmatch(key)
-		for index, name := range queryStringPattern.SubexpNames() {
-			if index != 0 {
-				parsed[name] = matched[index]
-			}
-		}
-
-		// Parse the inner keys from the bracket notation.
-		innerKeys, err := extractInnerKeys(parsed["innerKeys"])
-		if err != nil {
-			return nil, err
-		}
-
-		pqs.Key = parsed["key"]
-		pqs.InnerKeys = innerKeys
-	} else {
-		// Simple query string without bracket notation.
-		pqs.Key = key
+// parseQueryString splits a query key into its name and bracketed inner keys. A key that is empty,
+// or that holds a bracket but does not follow queryStringPattern, gives ErrMalformedQueryString.
+func parseQueryString(key string, values []string) (*ParsedQueryString, error) {
+	if key == "" {
+		return nil, ErrMalformedQueryString
+	}
+	pqs := &ParsedQueryString{Key: key, Values: values}
+	if !strings.ContainsAny(key, "[]") {
+		return pqs, nil
+	}
+	if !queryStringPattern.MatchString(key) {
+		return nil, ErrMalformedQueryString
 	}
 
-	// Parse value.
-	//lint:ignore S1034 switch case is much cleaner than if/else here.
-	switch value.(type) {
-	case string:
-		pqs.Values = strings.Split(value.(string), ",")
-	case []string:
-		pqs.Values = value.([]string)
-	}
-
+	// The pattern guarantees the shape name[a][b]…[z], so this cannot produce empty keys.
+	name, rest, _ := strings.Cut(key, "[")
+	pqs.Key = name
+	pqs.InnerKeys = strings.Split(strings.TrimSuffix(rest, "]"), "][")
 	return pqs, nil
 }
 
-// extractInnerKeys parses the nested part of the query string and extracts the inner keys.
-// For example, it parses [company][id] and returns [company, id] as the inner keys.
-func extractInnerKeys(input string) ([]string, error) {
-	if len(input) == 0 {
-		return nil, ErrEmptyQueryParam
-	}
-	result := make([]string, 0)
-	fieldName := ""
-
-	// Iterate over characters and extract field names between brackets.
-	for _, c := range input {
-		if string(c) == "[" {
-			continue
-		}
-
-		if string(c) == "]" {
-			if len(fieldName) == 0 {
-				return nil, ErrMalformedQueryString
-			}
-			result = append(result, fieldName)
-			fieldName = ""
-			continue
-		}
-
-		fieldName = fieldName + string(c)
-	}
-
-	return result, nil
+// names returns the key and its inner keys, as the client sent them.
+func (p *ParsedQueryString) names() []string {
+	return append([]string{p.Key}, p.InnerKeys...)
 }
 
-// parsedQueryToStruct converts a parsed query string into the target struct fields. The returned
-// location names the field that was bound, for reporting a conversion failure.
-func parsedQueryToStruct(pqs *ParsedQueryString, target reflect.Value) (fieldLocation, error) {
-	loc := fieldLocation{container: QueryParamTag}
+// queryPath is where a query key binds within a container: the struct field index at each level
+// (pointers in between are followed) and, when it ends in a map, the key within that map.
+type queryPath struct {
+	indexes   []int
+	inMap     bool
+	mapKey    string
+	canonical []string
+	field     string
+}
 
-	field, token, isField, err := findField(target, pqs.Key)
+// bindQueryKey resolves pqs against the container and binds its value there. The returned location
+// names the key as the client sent it, for reporting a conversion failure. A key that names
+// nothing bindable gives errUnknownQueryKey and leaves the container untouched.
+func bindQueryKey(pqs *ParsedQueryString, c queryContainer, names queryNames) (fieldLocation, error) {
+	sent := pqs.names()
+	path, err := resolveQueryPath(c.value.Type(), sent)
 	if err != nil {
-		return loc, err
+		return fieldLocation{}, err
 	}
-	loc.tokens = append(loc.tokens, token)
-	if isField {
-		loc.field = token
-	}
+	names.record(c.name, path.canonical, sent)
+	loc := fieldLocation{container: QueryParamTag, tokens: sent, field: path.field}
 
-	var mapKey string
-	for _, p := range pqs.InnerKeys {
-		mapKey = p
-		if field, token, isField, err = findField(field, p); err != nil {
+	field := c.value
+	for _, i := range path.indexes {
+		if field, err = allocPointers(field); err != nil {
 			return loc, err
 		}
-		loc.tokens = append(loc.tokens, token)
-		if isField {
-			loc.field = token
+		field = field.Field(i)
+	}
+
+	if path.inMap {
+		if field, err = allocPointers(field); err != nil {
+			return loc, err
+		}
+		return loc, setMapValue(field, path.mapKey, strings.Join(pqs.Values, ","))
+	}
+
+	if !field.CanSet() {
+		return loc, fmt.Errorf("reqbind: cannot set the query field %s", strings.Join(path.canonical, "."))
+	}
+	if field.Kind() == reflect.Slice && !isTextUnmarshaler(field.Type()) {
+		return loc, setSlice(field, splitValues(pqs.Values[0]))
+	}
+	return loc, setScalar(field, strings.Join(pqs.Values, ","))
+}
+
+// resolveQueryPath follows the names a client sent through t. Each name selects a struct field,
+// except that the last one may be a key in a map. errUnknownQueryKey means the names lead nowhere
+// a value can be stored: no such field, an inner key on a scalar, a map without exactly one key
+// after it, or a path ending at a struct.
+func resolveQueryPath(t reflect.Type, names []string) (queryPath, error) {
+	var p queryPath
+	for i, name := range names {
+		t = derefType(t)
+		switch {
+		case t.Kind() == reflect.Struct && !isTextUnmarshaler(t):
+			sf, ok := queryFieldByName(t, name)
+			if !ok {
+				return p, errUnknownQueryKey
+			}
+			token, _ := queryWireName(sf)
+			p.indexes = append(p.indexes, sf.Index[0])
+			p.canonical = append(p.canonical, token)
+			p.field = token
+			t = sf.Type
+
+		case t.Kind() == reflect.Map && i == len(names)-1:
+			if t.Key().Kind() != reflect.String {
+				return p, fmt.Errorf("reqbind: query map keys must be strings, found %s", t.Key())
+			}
+			p.inMap = true
+			p.mapKey = name
+			p.canonical = append(p.canonical, name)
+			t = t.Elem()
+
+		default:
+			return p, errUnknownQueryKey
 		}
 	}
 
-	if !field.IsValid() || !field.CanSet() {
-		return loc, fmt.Errorf("cannot set value to the attribute %s", field.String())
+	leaf := derefType(t)
+	if leaf.Kind() == reflect.Struct && !isTextUnmarshaler(leaf) {
+		return p, errUnknownQueryKey
 	}
+	if leaf.Kind() == reflect.Map && !p.inMap {
+		return p, errUnknownQueryKey
+	}
+	return p, nil
+}
 
-	joined := strings.Join(pqs.Values, ",")
-	switch {
-	case isTextUnmarshaler(field.Type()):
-		err = setScalar(field, joined)
-	case field.Kind() == reflect.Slice:
-		err = setSlice(field, splitValues(pqs.Values[0]))
-	case field.Kind() == reflect.Map:
-		err = setMapValue(field, mapKey, joined)
-	default:
-		err = setScalar(field, joined)
+// queryFieldByName finds the exported field of t whose goReq name is name, or whose Go name is
+// name Title-cased. A field tagged goReq:"-" is never bound.
+func queryFieldByName(t reflect.Type, name string) (reflect.StructField, bool) {
+	title := cases.Title(language.English, cases.NoLower).String(name)
+	for i := 0; i < t.NumField(); i++ {
+		sf := t.Field(i)
+		tag := tagName(sf, GoReqTag)
+		if !sf.IsExported() || tag == "-" {
+			continue
+		}
+		if tag == name || sf.Name == title {
+			return sf, true
+		}
 	}
-	return loc, err
+	return reflect.StructField{}, false
+}
+
+// allocPointers follows v through pointers, allocating each nil one.
+func allocPointers(v reflect.Value) (reflect.Value, error) {
+	for v.Kind() == reflect.Ptr {
+		if v.IsNil() {
+			if !v.CanSet() {
+				return v, fmt.Errorf("reqbind: cannot allocate the query field of type %s", v.Type())
+			}
+			v.Set(reflect.New(v.Type().Elem()))
+		}
+		v = v.Elem()
+	}
+	return v, nil
 }
 
 // setMapValue stores raw under key in the map field, allocating the map when it is nil. An
@@ -196,6 +295,9 @@ func setMapValue(field reflect.Value, key, raw string) error {
 		return err
 	}
 	if field.IsNil() {
+		if !field.CanSet() {
+			return fmt.Errorf("reqbind: cannot allocate the query map of type %s", t)
+		}
 		field.Set(reflect.MakeMap(t))
 	}
 	field.SetMapIndex(reflect.ValueOf(key).Convert(t.Key()), elem)
@@ -214,34 +316,4 @@ func splitValues(input string) []string {
 	separatedValues := strings.Split(input, ",")
 
 	return separatedValues
-}
-
-// findField locates a struct field by its goReq tag or its Title-cased Go name, or returns
-// fieldValues itself when it is a map, fieldName being a key in it. token is the name the field is
-// reported under: the walker's wire name for a struct field, the key itself for a map, in which
-// case isField is false.
-func findField(fieldValues reflect.Value, fieldName string) (field reflect.Value, token string, isField bool, err error) {
-	caser := cases.Title(language.English, cases.NoLower)
-
-	switch fieldValues.Kind() {
-	case reflect.Struct:
-		for i := 0; i < fieldValues.NumField(); i++ {
-			f := fieldValues.Type().Field(i)
-			if f.Tag.Get(GoReqTag) == fieldName || f.Name == caser.String(fieldName) {
-				name, _ := queryWireName(f)
-				return fieldValues.Field(i), name, true, nil
-			}
-		}
-	case reflect.Map:
-		if fieldValues.Type().Key().Kind() != reflect.String {
-			return reflect.Value{}, "", false, fmt.Errorf("map keys must be strings, found %s",
-				fieldValues.Type().Key().Kind())
-		}
-		return fieldValues, fieldName, false, nil
-
-	default:
-		return reflect.Value{}, "", false, fmt.Errorf("unsupported type: %s", fieldValues.Kind())
-	}
-
-	return reflect.Value{}, "", false, fmt.Errorf("field %q not found", fieldName)
 }

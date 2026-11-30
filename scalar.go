@@ -103,16 +103,17 @@ func isTextUnmarshaler(t reflect.Type) bool {
 	return reflect.PointerTo(t).Implements(textUnmarshalerType)
 }
 
-// conversionViolation reports a path, query or header value that setScalar rejected.
-func conversionViolation(loc fieldLocation, detailFunc func(ValidationError) string) ValidationError {
-	e := ValidationError{Tag: typeTag, Field: loc.field}
+// sourceViolation reports a client mistake in a path, query or header value: a value setScalar
+// rejected (Tag "type"), or a query key that is unknown or malformed.
+func sourceViolation(loc fieldLocation, tag string, detailFunc func(ValidationError) string) ValidationError {
+	e := ValidationError{Tag: tag, Field: loc.field}
 	key := loc.parameter()
 	if loc.container == HeaderTag {
 		e.Source.Header = key
 	} else {
 		e.Source.Parameter = key
 	}
-	e.Detail = fmt.Sprintf(fieldErrMsg, key, e.Field, typeTag)
+	e.Detail = fmt.Sprintf(fieldErrMsg, key, e.Field, tag)
 	if detailFunc != nil {
 		e.Detail = detailFunc(e)
 	}

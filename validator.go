@@ -68,12 +68,13 @@ type ValidationError struct {
 //
 // Deprecated: use New and Bind.
 func (v *CustomValidator) Validate(input any) ([]ValidationError, error) {
-	return validateStruct(v.Validator, input, nil)
+	return validateStruct(v.Validator, input, nil, nil)
 }
 
 // validateStruct runs v on input and converts its field errors into ValidationErrors. A nil
-// detailFunc keeps the default Detail text.
-func validateStruct(v *validator.Validate, input any, detailFunc func(ValidationError) string) ([]ValidationError, error) {
+// detailFunc keeps the default Detail text. names, which may be nil, renames query locations to
+// the keys the client sent.
+func validateStruct(v *validator.Validate, input any, detailFunc func(ValidationError) string, names queryNames) ([]ValidationError, error) {
 	err := v.Struct(input)
 	if err == nil {
 		return nil, nil
@@ -86,7 +87,7 @@ func validateStruct(v *validator.Validate, input any, detailFunc func(Validation
 	}
 
 	for _, fieldError := range vErrors {
-		ve, e := handleValidationError(input, fieldError, detailFunc)
+		ve, e := handleValidationError(input, fieldError, detailFunc, names)
 		if e != nil {
 			return nil, e
 		}
@@ -98,8 +99,8 @@ func validateStruct(v *validator.Validate, input any, detailFunc func(Validation
 
 // handleValidationError converts a single field error into a structured ValidationError. The
 // source is decided only by the goReq tag of the top-level container the field sits in.
-func handleValidationError(input any, fieldError validator.FieldError, detailFunc func(ValidationError) string) (*ValidationError, error) {
-	loc, err := locateField(input, fieldError.StructNamespace())
+func handleValidationError(input any, fieldError validator.FieldError, detailFunc func(ValidationError) string, names queryNames) (*ValidationError, error) {
+	loc, err := locateField(input, fieldError.StructNamespace(), names)
 	if err != nil {
 		return nil, err
 	}

@@ -59,6 +59,13 @@ type BindOptions struct {
 	// EmptyBodyIsZero binds an empty body as the zero value and still validates it, instead of
 	// returning ErrEmptyBody. A body container tagged goReq:"body,omitempty" always behaves so.
 	EmptyBodyIsZero bool
+
+	// DisallowUnknownQuery makes a query key that no query field accepts a violation with Tag
+	// "unknown" and the key as sent in Source.Parameter, instead of being ignored. A key is
+	// unknown when it names no field, puts an inner key on a value that has none, addresses a
+	// struct or a map rather than a value inside it, or names a field tagged goReq:"-". A
+	// malformed key (an empty or unbalanced bracket) is always a violation, with Tag "malformed".
+	DisallowUnknownQuery bool
 }
 
 // decodeSettings is everything the decoders need from Config and BindOptions.
@@ -68,6 +75,7 @@ type decodeSettings struct {
 	disallowUnknownFields bool
 	restoreBody           bool
 	emptyBodyIsZero       bool
+	disallowUnknownQuery  bool
 	detailFunc            func(ValidationError) string
 }
 
@@ -111,8 +119,9 @@ func New(cfg Config) (*Binder, error) {
 // Bind decodes r into target, which must be a pointer to a struct, and validates the result.
 //
 // Client mistakes are returned as violations with a nil error: rule failures; a path, query or
-// header value that does not convert to its field's type; and a body member of the wrong JSON
-// type or (with DisallowUnknownFields) an unknown one. Every conversion failure is reported, but
+// header value that does not convert to its field's type; a malformed query key or (with
+// DisallowUnknownQuery) an unknown one; and a body member of the wrong JSON type or (with
+// DisallowUnknownFields) an unknown one. A query violation names the key as the client sent it. Every conversion failure is reported, but
 // encoding/json stops at the first bad member, so a body yields at most one. Rules are not run
 // while any conversion failure exists. ErrEmptyBody, ErrInvalidJSON and ErrBodyTooLarge mean the
 // body is unreadable. Any other error means the target is unusable.
@@ -130,9 +139,10 @@ func (b *Binder) Bind(r *http.Request, target any, opts *BindOptions) ([]Validat
 		s.urlTemplate = opts.URLTemplate
 		s.restoreBody = opts.RestoreBody
 		s.emptyBodyIsZero = opts.EmptyBodyIsZero
+		s.disallowUnknownQuery = opts.DisallowUnknownQuery
 	}
 
-	violations, err := decodeRequest(r, target, s)
+	violations, names, err := decodeRequest(r, target, s)
 	if err != nil {
 		return nil, err
 	}
@@ -140,7 +150,7 @@ func (b *Binder) Bind(r *http.Request, target any, opts *BindOptions) ([]Validat
 		return violations, nil
 	}
 
-	return validateStruct(b.validate, target, b.detailFunc)
+	return validateStruct(b.validate, target, b.detailFunc, names)
 }
 
 // validatorFieldName names a field for the validator. It only sees the field, not the container
@@ -157,13 +167,15 @@ func validatorFieldName(fld reflect.StructField) string {
 }
 
 // decodeRequest dispatches each top-level field of target to the decoder named by its goReq tag.
-// The body is read at most once, however many body containers there are. Conversion failures are
-// collected across all containers; any other error stops decoding.
-func decodeRequest(r *http.Request, target any, s decodeSettings) ([]ValidationError, error) {
+// The body is read at most once, however many body containers there are, and the query string is
+// decoded once, against all query containers together, where the first of them sits. Client
+// mistakes are collected across all containers; any other error stops decoding. The returned
+// queryNames hold the query keys as the client sent them.
+func decodeRequest(r *http.Request, target any, s decodeSettings) ([]ValidationError, queryNames, error) {
 	v := reflect.ValueOf(target)
 
 	if v.Kind() != reflect.Ptr || v.Elem().Kind() != reflect.Struct {
-		return nil, errors.New("target must be a pointer to a struct")
+		return nil, nil, errors.New("target must be a pointer to a struct")
 	}
 
 	v = v.Elem()
@@ -172,6 +184,25 @@ func decodeRequest(r *http.Request, target any, s decodeSettings) ([]ValidationE
 	var body []byte
 	bodyRead := false
 	var violations []ValidationError
+	names := queryNames{}
+
+	var queries []queryContainer
+	for i := 0; i < v.NumField(); i++ {
+		if goReqName(t.Field(i)) == QueryParamTag {
+			queries = append(queries, queryContainer{name: t.Field(i).Name, value: v.Field(i)})
+		}
+	}
+	queryDecoded := false
+	decodeQuery := func() error {
+		queryDecoded = true
+		// A request without a URL, e.g. one built by hand, has no query values to bind.
+		if r.URL == nil {
+			return nil
+		}
+		queryViolations, err := decodeQueryParams(r.URL.Query(), queries, s, names)
+		violations = append(violations, queryViolations...)
+		return err
+	}
 
 	for i := 0; i < v.NumField(); i++ {
 		field := v.Field(i)
@@ -184,9 +215,8 @@ func decodeRequest(r *http.Request, target any, s decodeSettings) ([]ValidationE
 			failures, err = decodeHeaders(lowercaseHeaders(r.Header), field)
 
 		case QueryParamTag:
-			// A request without a URL, e.g. one built by hand, has no query values to bind.
-			if r.URL != nil {
-				failures, err = decodeQueryParams(r.URL.Query(), field)
+			if !queryDecoded {
+				err = decodeQuery()
 			}
 
 		case PathParamTag:
@@ -195,7 +225,7 @@ func decodeRequest(r *http.Request, target any, s decodeSettings) ([]ValidationE
 		case BodyTag:
 			if !bodyRead {
 				if body, err = readBody(r, s); err != nil {
-					return nil, err
+					return nil, nil, err
 				}
 				bodyRead = true
 			}
@@ -205,14 +235,21 @@ func decodeRequest(r *http.Request, target any, s decodeSettings) ([]ValidationE
 			violations = append(violations, bodyViolations...)
 		}
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		for _, loc := range failures {
-			violations = append(violations, conversionViolation(loc, s.detailFunc))
+			violations = append(violations, sourceViolation(loc, typeTag, s.detailFunc))
 		}
 	}
 
-	return violations, nil
+	// Without a query container the query is only looked at to report unknown keys on request.
+	if !queryDecoded && s.disallowUnknownQuery {
+		if err := decodeQuery(); err != nil {
+			return nil, nil, err
+		}
+	}
+
+	return violations, names, nil
 }
 
 // hasTagOption reports whether the tag under key lists option after its name.
