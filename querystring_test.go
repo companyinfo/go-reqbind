@@ -75,6 +75,44 @@ func TestBind_QueryKeysAcceptDigitsUnderscoreAndHyphen(t *testing.T) {
 	ass.Equal("d", target.Query.SortBy2.Field)
 }
 
+// familyTestRequest groups query parameters in families: filter[family][name], filter[family][age].
+type familyTestRequest struct {
+	Query struct {
+		Filter struct {
+			Family struct {
+				Name string
+				Age  int `goReq:"age" validate:"lte=120"`
+			}
+		} `goReq:"filter"`
+	} `goReq:"query"`
+}
+
+func TestBind_QueryFamilyBindsNestedKeys(t *testing.T) {
+	ass := assert.New(t)
+	target := &familyTestRequest{}
+
+	ve, err := bindQuery(t, target, "filter[family][name]=24&filter[family][age]=30", nil)
+
+	ass.NoError(err)
+	ass.Empty(ve)
+	ass.Equal("24", target.Query.Filter.Family.Name)
+	ass.Equal(30, target.Query.Filter.Family.Age)
+}
+
+func TestBind_QueryFamilyRuleFailureNamesFullKey(t *testing.T) {
+	ass := assert.New(t)
+
+	ve, err := bindQuery(t, &familyTestRequest{}, "filter[family][age]=200", nil)
+
+	ass.NoError(err)
+	if ass.Len(ve, 1) {
+		ass.Equal("lte", ve[0].Tag)
+		ass.Equal("120", ve[0].Param)
+		ass.Equal("filter[family][age]", ve[0].Source.Parameter)
+		ass.Equal("age", ve[0].Field)
+	}
+}
+
 // unknownQueryKeys are keys that resolve to nothing bindable in queryTestRequest.
 var unknownQueryKeys = []struct {
 	name  string
