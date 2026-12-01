@@ -199,3 +199,45 @@ func TestBind_PathParamInvalidTextUnmarshalerReportsTypeError(t *testing.T) {
 		ass.Equal("id", ve[0].Field)
 	}
 }
+
+func TestBind_UntaggedPathFieldBindsByLowerCasedGoName(t *testing.T) {
+	ass := assert.New(t)
+	type request struct {
+		Path struct {
+			CompanyID string
+			Skipped   string `goReq:"-"`
+		} `goReq:"path"`
+	}
+	target := &request{}
+	r := httptest.NewRequest(http.MethodGet, "/ignored", nil)
+
+	ve, err := bindPath(t, r, target, &BindOptions{PathParam: ginParams(map[string]string{
+		"companyID": "123",
+		"skipped":   "x",
+		"Skipped":   "x",
+	})})
+
+	ass.NoError(err)
+	ass.Empty(ve)
+	ass.Equal("123", target.Path.CompanyID)
+	ass.Empty(target.Path.Skipped)
+}
+
+func TestBind_UntaggedPathFieldRuleFailureUsesRequestName(t *testing.T) {
+	ass := assert.New(t)
+	type request struct {
+		Path struct {
+			Year int `validate:"gte=2000"`
+		} `goReq:"path"`
+	}
+	r := httptest.NewRequest(http.MethodGet, "/reports/1999", nil)
+
+	ve, err := bindPath(t, r, &request{}, &BindOptions{URLTemplate: "/reports/:year"})
+
+	ass.NoError(err)
+	if ass.Len(ve, 1) {
+		ass.Equal("gte", ve[0].Tag)
+		ass.Equal("year", ve[0].Source.Parameter)
+		ass.Equal("year", ve[0].Field)
+	}
+}

@@ -35,10 +35,11 @@ func decodePathParams(u *url.URL, fieldValues reflect.Value, pathParam func(stri
 
 	var failures []fieldLocation
 	for i := 0; i < fieldValues.NumField(); i++ {
-		pathParamName := goReqName(fieldValues.Type().Field(i))
-		if pathParamName == "" || pathParamName == "-" {
+		sf := fieldValues.Type().Field(i)
+		if goReqName(sf) == "-" {
 			continue
 		}
+		pathParamName, _ := paramRequestName(sf)
 
 		field := fieldValues.Field(i)
 		if !field.CanSet() {

@@ -30,10 +30,11 @@ func decodeHeaders(headers http.Header, fieldValues reflect.Value) ([]fieldLocat
 
 	var failures []fieldLocation
 	for i := 0; i < fieldValues.NumField(); i++ {
-		headerKey := goReqName(fieldValues.Type().Field(i))
-		if headerKey == "" || headerKey == "-" {
+		sf := fieldValues.Type().Field(i)
+		if goReqName(sf) == "-" {
 			continue
 		}
+		headerKey, _ := goReqRequestName(sf)
 
 		headerValues, ok := headers[strings.ToLower(headerKey)]
 		if !ok || len(headerValues) == 0 {

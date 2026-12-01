@@ -209,7 +209,7 @@ func resolveQueryPath(t reflect.Type, names []string) (queryPath, error) {
 			if !ok {
 				return p, errUnknownQueryKey
 			}
-			token, _ := queryRequestName(sf)
+			token, _ := paramRequestName(sf)
 			p.indexes = append(p.indexes, sf.Index[0])
 			p.canonical = append(p.canonical, token)
 			p.field = token

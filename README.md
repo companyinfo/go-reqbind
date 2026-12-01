@@ -267,7 +267,8 @@ type MyRequest struct {
 - Header names are matched case-insensitively.
 - A scalar field receives **all** values of the header joined with `,`. So a header sent twice (`X-Retry-Count: 1` and `X-Retry-Count: 2`) gives `"1,2"`, which is a type error for an `int` field.
 - A slice field receives one element per header value, each converted on its own. A single value is **not** split on commas (`Accept-Encoding: gzip, br` is one element).
-- Use `goReq:"-"` (or no `goReq` tag) to skip a field during unmarshaling but still validate it.
+- A field without a `goReq` tag matches the header named after its Go name (`Accept` → `Accept`).
+- Use `goReq:"-"` to skip a field during unmarshaling but still validate it.
 
 ### 3. Path Parameters
 
@@ -464,7 +465,7 @@ type ValidationError struct {
 | `unknown` | A body member no field accepts (`Config.DisallowUnknownFields`), or a query key that names nothing bindable (`BindOptions.DisallowUnknownQuery`). |
 | `malformed` | A query key that does not parse, e.g. `filter[]` or `filter[a`. `Field` is empty. |
 
-**`Field`** is the request name of the deepest struct field: the json name in the body, the goReq name for path, query and header (an untagged query field uses its Go name with the first letter lower-cased). A failing slice element, map key or map value is named after the collection that holds it (e.g. `labels`); key and value failures are told apart by `Tag`. A failure on the body container itself has an empty `Field` and the root pointer `""`. `Source` always carries the full location.
+**`Field`** is the request name of the deepest struct field: the json name in the body, the goReq name for path, query and header (an untagged header field uses its Go name; an untagged path or query field uses its Go name with the first letter lower-cased). A failing slice element, map key or map value is named after the collection that holds it (e.g. `labels`); key and value failures are told apart by `Tag`. A failure on the body container itself has an empty `Field` and the root pointer `""`. `Source` always carries the full location.
 
 **`Source.Parameter`** for a query violation is the key as the client sent it (`page[number]`, `filter[entityId]`), even when its case differs from the Go field. Parts of the path the client did not send keep their canonical name.
 
@@ -657,7 +658,7 @@ For example:
 - Query param `name` matches field `Name` or a field with tag `goReq:"name"`
 - Query param `filter[user][email]` matches the nested struct `Filter.User.Email`, or the same path through fields tagged `goReq:"filter"`, `goReq:"user"` and `goReq:"email"`
 
-**Headers and path parameters** are matched by the `goReq` tag only (headers case-insensitively). A field without a `goReq` tag, or with `goReq:"-"`, is not bound.
+**Headers and path parameters** are matched by the `goReq` tag. Without a tag, a header field uses its Go name (`Accept`), matched case-insensitively, and a path field uses its Go name with the first letter lower-cased (`CompanyID` → `:companyID`). A field tagged `goReq:"-"` and an unexported field are never bound.
 
 **Body members** follow `encoding/json` rules (the `json` tag, then a case-insensitive match on the Go name).
 

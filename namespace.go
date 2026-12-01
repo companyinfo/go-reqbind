@@ -204,8 +204,8 @@ func requestNamer(container string) func(reflect.StructField) (string, bool) {
 	switch container {
 	case BodyTag:
 		return jsonRequestName
-	case QueryParamTag:
-		return queryRequestName
+	case QueryParamTag, PathParamTag:
+		return paramRequestName
 	default:
 		return goReqRequestName
 	}
@@ -229,8 +229,12 @@ func jsonRequestName(sf reflect.StructField) (string, bool) {
 	return name, true
 }
 
-// queryRequestName names a query field: its goReq tag, else its Go name, e.g. Page → "page".
-func queryRequestName(sf reflect.StructField) (string, bool) {
+// paramRequestName names query and path fields by their goReq tag, falling back to the Go name
+// with a lower-case first letter. For example:
+//
+//	CompanyID string `goReq:"id"` → "id"
+//	CompanyID string             → "companyID"
+func paramRequestName(sf reflect.StructField) (string, bool) {
 	switch name := tagName(sf, GoReqTag); name {
 	case "":
 		return lowerFirst(sf.Name), true
@@ -241,7 +245,12 @@ func queryRequestName(sf reflect.StructField) (string, bool) {
 	}
 }
 
-// goReqRequestName names header and path fields by their goReq tag.
+// goReqRequestName names header fields by their goReq tag, falling back to the Go name.
+// For example:
+//
+//	UserID string `goReq:"X-User-Id"` → "X-User-Id"
+//	UserID string `goReq:"-"`         → "UserID"
+//	UserID string                      → "UserID"
 func goReqRequestName(sf reflect.StructField) (string, bool) {
 	if name := tagName(sf, GoReqTag); name != "" && name != "-" {
 		return name, true
@@ -249,7 +258,11 @@ func goReqRequestName(sf reflect.StructField) (string, bool) {
 	return sf.Name, true
 }
 
-// goReqName returns the name part of a field's goReq tag.
+// goReqName returns the name part of a field's goReq tag. For example:
+//
+//	Body struct{...} `goReq:"body,omitempty"` → "body"
+//	Size int         `goReq:"size"`           → "size"
+//	Size int                                  → ""
 func goReqName(sf reflect.StructField) string {
 	return tagName(sf, GoReqTag)
 }

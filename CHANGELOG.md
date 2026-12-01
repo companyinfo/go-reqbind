@@ -70,6 +70,11 @@ entry points keep their signatures as deprecated wrappers, but several behaviour
   set. Malformed keys are always a violation with `Tag: "malformed"`, never a plain error.
 - **A target may have only one `goReq:"query"` field.** Group query parameters in nested
   structs inside it; a second query field makes `Bind` return an error.
+- **Header and path fields bind without a `goReq` tag.** An untagged header field matches the
+  header named after its Go name (case-insensitively, `Accept` → `Accept`); an untagged path field
+  matches the parameter named after its Go name with the first letter lower-cased
+  (`CompanyID` → `:companyID`), like query fields. `goReq:"-"` still skips the field. An untagged
+  path field the route does not supply is now a server error.
 - **A `goReq:"-"` query field is fully skipped**; it can no longer be bound through its Go name.
 - The source of a violation (`Pointer`, `Parameter` or `Header`) is decided only by the
   top-level container's `goReq` tag.
