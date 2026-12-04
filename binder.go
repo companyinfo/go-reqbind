@@ -41,6 +41,10 @@ type Config struct {
 
 	// DisallowUnknownFields reports body members that match no field, with Tag "unknown".
 	DisallowUnknownFields bool
+
+	// Defaults lets this Binder replace the default tags of request structs, e.g. with values from
+	// the deployment's settings. Build each entry with DefaultsFor. A request value still wins.
+	Defaults []TypeDefaults
 }
 
 // BindOptions holds per-request settings for Bind. nil means defaults.
@@ -75,6 +79,7 @@ type decodeSettings struct {
 	emptyBodyIsZero       bool
 	disallowUnknownQuery  bool
 	detailFunc            func(ValidationError) string
+	defaults              map[reflect.Type]func(any)
 }
 
 // Binder decodes HTTP requests into structs and validates them. Build one with New and reuse it;
@@ -84,10 +89,16 @@ type Binder struct {
 	detailFunc            func(ValidationError) string
 	maxBodyBytes          int64
 	disallowUnknownFields bool
+	defaults              map[reflect.Type]func(any)
 }
 
 // New builds a Binder from cfg.
 func New(cfg Config) (*Binder, error) {
+	defaults, err := typeDefaults(cfg.Defaults)
+	if err != nil {
+		return nil, err
+	}
+
 	v := validator.New(validator.WithRequiredStructEnabled())
 
 	// Must be registered before the validator is first used.
@@ -110,6 +121,7 @@ func New(cfg Config) (*Binder, error) {
 		detailFunc:            cfg.DetailFunc,
 		maxBodyBytes:          cfg.MaxBodyBytes,
 		disallowUnknownFields: cfg.DisallowUnknownFields,
+		defaults:              defaults,
 	}, nil
 }
 
@@ -127,6 +139,7 @@ func (b *Binder) Bind(r *http.Request, target any, opts *BindOptions) ([]Validat
 		maxBodyBytes:          b.maxBodyBytes,
 		disallowUnknownFields: b.disallowUnknownFields,
 		detailFunc:            b.detailFunc,
+		defaults:              b.defaults,
 	}
 	if opts != nil {
 		s.pathParam = opts.PathParam
@@ -178,8 +191,8 @@ func validatorFieldName(fld reflect.StructField) string {
 	return ""
 }
 
-// decodeRequest is the decoding half of Bind: it fills each top-level field of target from the
-// request part its goReq tag names.
+// decodeRequest is the decoding half of Bind: it fills target with its defaults, then each
+// top-level field from the request part its goReq tag names.
 func decodeRequest(r *http.Request, target any, s decodeSettings) ([]ValidationError, queryNames, error) {
 	v := reflect.ValueOf(target)
 
@@ -203,6 +216,10 @@ func decodeRequest(r *http.Request, target any, s decodeSettings) ([]ValidationE
 			}
 			hasQuery = true
 		}
+	}
+
+	if err := applyDefaults(v, target, s.defaults); err != nil {
+		return nil, nil, err
 	}
 
 	for i := 0; i < v.NumField(); i++ {

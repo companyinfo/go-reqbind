@@ -471,3 +471,53 @@ func TestBind_QueryRepeatedKeyOnScalarJoinsValues(t *testing.T) {
 		ass.Equal("page", ve[0].Source.Parameter)
 	}
 }
+
+func TestBind_QueryBlankValueReported(t *testing.T) {
+	type request struct {
+		Query struct {
+			Page   int               `goReq:"page"`
+			Name   string            `goReq:"name"`
+			IDs    []int             `goReq:"ids"`
+			Filter map[string]string `goReq:"filter"`
+		} `goReq:"query"`
+	}
+	tests := []struct {
+		name      string
+		rawQuery  string
+		parameter string
+	}{
+		{"int", "page=", "page"},
+		{"key without equals sign", "page", "page"},
+		{"string", "name=", "name"},
+		{"slice", "ids=", "ids"},
+		{"repeated key with one blank value", "ids=1&ids=", "ids"},
+		{"map entry", "filter[status]=", "filter[status]"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ass := assert.New(t)
+
+			ve, err := bindQuery(t, &request{}, tt.rawQuery, nil)
+
+			ass.NoError(err)
+			if ass.Len(ve, 1) {
+				ass.Equal(emptyTag, ve[0].Tag)
+				ass.Equal(tt.parameter, ve[0].Source.Parameter)
+			}
+		})
+	}
+}
+
+func TestBind_QueryBlankValueOnUnknownKeyIgnored(t *testing.T) {
+	ass := assert.New(t)
+	type request struct {
+		Query struct {
+			Page int `goReq:"page"`
+		} `goReq:"query"`
+	}
+
+	ve, err := bindQuery(t, &request{}, "_=", nil)
+
+	ass.NoError(err)
+	ass.Empty(ve)
+}

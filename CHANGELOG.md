@@ -38,6 +38,13 @@ entry points keep their signatures as deprecated wrappers, but several behaviour
 - A `CHANGELOG.md`, a gin example (`examples/gin`, a separate module so the library does not
   depend on gin), and a test that binds a JSON:API document and asserts
   `/data/attributes/<member>` pointers.
+- Default values: a `default:"…"` tag on header, query and body fields (slices as
+  comma-separated elements, converted like request values), and `Config.Defaults` with
+  `DefaultsFor[T](func(*T))` to configure them per `Binder` and request type. A request value wins
+  over a configured default, which wins over a tag. An invalid `default` tag (one that does not
+  convert, or on a pointer, path or otherwise unappliable field) is a server error.
+- A query key sent without a value (`?page=`, `?page`, `?filter[status]=`) is a violation with
+  `Tag: "empty"`, for every field type.
 
 ### Changed
 
@@ -59,7 +66,12 @@ entry points keep their signatures as deprecated wrappers, but several behaviour
 - **A scalar header receives all its values joined with `,`.** A duplicated `X-Count` header is
   now a type error; v0.1.0 used the first value. A `[]T` header converts each value, with no
   comma splitting.
-- **An empty query value on a non-string scalar** (`?page=` for an `int`) is a type error.
+- **An empty query value is a violation with `Tag: "empty"`** for every field type: `?page=`
+  for an `int`, but also `?name=` for a `string`, `?ids=` for a slice and `?filter[k]=` for a
+  map entry, which v0.1.0 bound as `""`, nil or an empty entry.
+- **A body is decoded over the container's current value**, like `json.Unmarshal`, so members
+  the body leaves out keep their defaults. A non-nil pointer body container keeps the members the
+  body does not send, where it was replaced as a whole before.
 - **Violations are collected across header, path, query and body**, in struct-field order,
   instead of returning on the first failing body. Validation rules are skipped while any
   conversion failure exists.

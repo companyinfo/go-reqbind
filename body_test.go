@@ -586,7 +586,7 @@ func TestBind_NilPointerBodyContainerIsAllocated(t *testing.T) {
 	}
 }
 
-func TestBind_NonNilPointerBodyContainerIsReplacedInPlace(t *testing.T) {
+func TestBind_NonNilPointerBodyContainerIsDecodedInPlace(t *testing.T) {
 	ass := assert.New(t)
 	b, _ := New(Config{})
 	target := &bodyPointerRequest{}
@@ -602,7 +602,7 @@ func TestBind_NonNilPointerBodyContainerIsReplacedInPlace(t *testing.T) {
 	ass.Empty(ve)
 	ass.Same(original, target.Body)
 	ass.Equal("x", target.Body.Name)
-	ass.Equal(0, target.Body.Count)
+	ass.Equal(7, target.Body.Count)
 }
 
 func TestBind_NilPointerBodyContainerEmptyBodyIsZero(t *testing.T) {

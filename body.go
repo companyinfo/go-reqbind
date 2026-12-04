@@ -88,7 +88,14 @@ func decodeBody(body []byte, field reflect.Value, emptyIsZero bool, s decodeSett
 		return nil, errors.New("decode body: container must be a struct or a pointer to a struct")
 	}
 
+	// Decode over the defaults already in the field, so a member the body leaves out keeps its
+	// default: with default:"nl-NL" on Locale, {"name":"x"} gives Locale "nl-NL".
 	value := reflect.New(t)
+	if !isPtr {
+		value.Elem().Set(field)
+	} else if !field.IsNil() {
+		value.Elem().Set(field.Elem())
+	}
 	if len(bytes.Trim(body, " \t\r\n")) == 0 {
 		if !emptyIsZero {
 			return nil, fmt.Errorf("decode body: %w", ErrEmptyBody)
