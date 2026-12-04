@@ -18,6 +18,7 @@
   - [Request Body](#4-request-body)
   - [Complete Example](#5-complete-example-combining-all-request-parts)
   - [Using Go-Reqbind with gin](#6-using-go-reqbind-with-gin)
+  - [Default Values](#7-default-values)
 - [Validation](#validation)
   - [Validation Error Response](#validation-error-response)
   - [Custom Validations](#custom-validations)
@@ -42,6 +43,7 @@
 - 🧭 **Clear Error Contract**: Client mistakes, unreadable bodies and server bugs are told apart by the return values
 - ⚡ **Long-lived Binder**: One validator per process, safe for concurrent use
 - 🏷️ **Flexible Tagging**: Use struct tags to map request data to struct fields
+- 🧩 **Default Values**: Per-field `default` tags, overridable per Binder and request type
 
 ## Installation
 
@@ -240,6 +242,7 @@ type SearchRequest struct {
 #### Unknown and malformed keys
 
 - A key that parses but names nothing bindable (no such field, an inner key on a scalar, a key that stops at a struct, a `goReq:"-"` or unexported field) is **ignored** by default, so cache busters like `?_=123` do no harm. With `BindOptions.DisallowUnknownQuery` it becomes a violation with `Tag: "unknown"`.
+- A key sent without a value (`?page=`, `?page`, `?filter[status]=`, or one blank value among repeated keys) is a violation with `Tag: "empty"`, whatever the field type and even when the field has a default. A blank value is a client mistake, not a request for the default.
 - A key that does not parse (`filter[]`, `filter[a`, `filter]a[`, `[a]`, `a[b]c`, other characters) is **always** a violation with `Tag: "malformed"` and the raw key in `Source.Parameter`.
 
 ### 2. Headers
@@ -416,6 +419,47 @@ router.PUT("/documents/:documentID", func(ctx *gin.Context) {
 ```
 
 A runnable version lives in [examples/gin](./examples/gin/). It is a separate Go module, so gin stays out of this module's dependencies.
+
+### 7. Default Values
+
+A `default` tag gives a header, query or body field a value for when the request leaves it out. Slice defaults list their elements separated by commas. Defaults convert with the same rules as request values, so `time.Time`, `uuid.UUID` and other `encoding.TextUnmarshaler` types work.
+
+```go
+type ListUsersRequest struct {
+    Header struct {
+        Language string `goReq:"Accept-Language" default:"nl"`
+    } `goReq:"header"`
+    Query struct {
+        Limit int      `goReq:"limit" default:"20" validate:"max=100"`
+        Sort  []string `goReq:"sort" default:"-created,name"`
+    } `goReq:"query"`
+    Body struct {
+        Locale string `json:"locale" default:"nl-NL"`
+    } `goReq:"body,omitempty"`
+}
+```
+
+Defaults can also be configured per `Binder` and request type with `DefaultsFor`, e.g. from deployment settings:
+
+```go
+binder, err := reqbind.New(reqbind.Config{
+    Defaults: []reqbind.TypeDefaults{
+        reqbind.DefaultsFor(func(r *ListUsersRequest) {
+            r.Query.Limit = settings.PageSize
+            r.Query.Sort = slices.Clone(settings.Sort) // never share slices or maps between requests
+        }),
+    },
+})
+```
+
+**Precedence:** a request value wins over a configured default, which wins over a `default` tag. Bind applies the tag defaults, then the configured function, then decodes the request into the result, so validation sees the defaults.
+
+Rules:
+
+- A key sent without a value (`?limit=`) is a violation with `Tag: "empty"`; it does not fall back to the default.
+- A body member left out keeps its default. With `goReq:"body,omitempty"`, an empty body binds as the defaults, the same as `{}`.
+- These are server errors, returned by every `Bind` with the type: a default that does not convert (`default:"abc"` on an `int`); a default on a pointer field, on a field reached through a pointer (other than a pointer body container), on a path parameter, on a container field, outside a header, query or body part, inside slice, array or map elements, or on an unexported field.
+- `New` fails when a `Config.Defaults` entry has no function. When a type is configured twice, the last entry is used.
 
 ## Validation
 
@@ -598,8 +642,14 @@ type Config struct {
 
     // DisallowUnknownFields makes a body member no field accepts a violation with Tag "unknown".
     DisallowUnknownFields bool
+
+    // Defaults sets the defaults of request types for this Binder; build each entry with
+    // DefaultsFor. They win over default tags and lose to request values.
+    Defaults []TypeDefaults
 }
 ```
+
+`DefaultsFor[T any](set func(*T)) TypeDefaults` configures the defaults of request type `T`; see [Default Values](#7-default-values).
 
 ### `(*Binder).Bind(r *http.Request, target any, opts *BindOptions) ([]ValidationError, error)`
 
@@ -679,7 +729,7 @@ A value from the path, the query string or a header can be bound to:
 - a pointer `*T` to any of these (allocated only when a value is bound)
 - named types of these kinds (`type Status string`)
 
-An empty value is converted like any other, so `?page=` on an `int` field is a type error, and on a `string` field binds `""`.
+An empty query value is a violation with `Tag: "empty"` for every field type. An empty header value is converted like any other, so it is a type error on an `int` field and binds `""` on a `string` field.
 
 On top of that:
 
@@ -703,9 +753,9 @@ A value that does not convert is a violation with `Tag: "type"`, and the field i
 
 | Result | Cause | Typical response |
 |---|---|---|
-| `violations, nil` | Rule failures; path, query or header values that do not convert; a wrong-typed body member; malformed query keys; unknown query keys or body members when disallowed | `400` / `422` with the violations |
+| `violations, nil` | Rule failures; path, query or header values that do not convert; query keys without a value; a wrong-typed body member; malformed query keys; unknown query keys or body members when disallowed | `400` / `422` with the violations |
 | `nil, ErrEmptyBody` / `ErrInvalidJSON` / `ErrBodyTooLarge` | The body cannot be read as one JSON value | `400` (or `413` for `ErrBodyTooLarge`) |
-| `nil, any other error` | `r` is nil; `target` is not a pointer to a struct; a field type that cannot be bound; a body container that is not a struct; a path parameter the route does not supply; a path container with neither `PathParam` nor `URLTemplate`; a `validate` tag that was never registered; a body read failure other than the size limit | `500`, and fix the code |
+| `nil, any other error` | `r` is nil; `target` is not a pointer to a struct; a field type that cannot be bound; a body container that is not a struct; a path parameter the route does not supply; a path container with neither `PathParam` nor `URLTemplate`; a `validate` tag that was never registered; an invalid `default` tag; a body read failure other than the size limit | `500`, and fix the code |
 | `nil, nil` | Bound and valid | — |
 
 Violations are collected across all containers in struct-field order (query keys in sorted order), so one response can hold a header, a path and a query violation together. A body yields at most one decode violation (see [Known Limits](#known-limits)). Rules only run when no value failed to convert.
@@ -717,6 +767,7 @@ Violations are collected across all containers in struct-field order (query keys
 - **Unparseable query pairs are dropped silently.** `net/url` drops pairs it cannot parse (bad `%` escapes, `;` separators) before Go-Reqbind sees them, so they are never reported.
 - **A path parameter can never bind as an empty string.** An empty value is treated as missing, which is a server error.
 - **A `[]Struct` query leaf is unsupported** and is a server error.
+- **No defaults inside slice, array or map elements.** `encoding/json` creates body elements itself, so a `default` tag there could not be applied and is a server error.
 - **`URLTemplate` matches as a prefix.** `/items/1/extra` matches `/items/:id` and binds `id=1`; segments after the template are ignored. Use `PathParam` with your router's lookup when you need exact matching.
 - **The default `Detail` text uses the validator's field name** (the Go name for untagged query fields, `labels[a]` for elements), not the request name in `Field`. Use `DetailFunc` if that matters.
 
