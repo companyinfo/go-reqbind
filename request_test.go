@@ -550,11 +550,11 @@ func TestUnmarshal_GetRequestValidation(t *testing.T) {
 	assert.Contains(t, ve[1].Detail, "required")
 	assert.Equal(t, ve[2].Source.Parameter, "userID")
 	assert.Contains(t, ve[2].Detail, "uuid")
-	assert.Equal(t, ve[3].Source.Parameter, "Filter[User][Name]")
+	assert.Equal(t, ve[3].Source.Parameter, "filter[user][name]")
 	assert.Contains(t, ve[3].Detail, "required")
-	assert.Equal(t, ve[4].Source.Parameter, "Filter[User][Profile][FirstName]")
+	assert.Equal(t, ve[4].Source.Parameter, "filter[user][profile][firstName]")
 	assert.Contains(t, ve[4].Detail, "min")
-	assert.Equal(t, ve[6].Source.Parameter, "Filter[User][Profile][Email]")
+	assert.Equal(t, ve[6].Source.Parameter, "filter[user][profile][email]")
 	assert.Contains(t, ve[6].Detail, "email")
 }
 
@@ -621,7 +621,7 @@ func TestUnmarshal_PostRequestSliceValidationError(t *testing.T) {
 	assert.Nil(t, e)
 	assert.Equal(t, 1, len(ve))
 	assert.Equal(t, ve[0].Source.Pointer, "/users/0/profiles/1/name")
-	assert.Equal(t, ve[0].Detail, "Key: '/users/0/profiles/1/name' Error:Field validation for 'Name' failed on the 'min' tag")
+	assert.Equal(t, ve[0].Detail, "Key: '/users/0/profiles/1/name' Error:Field validation for 'name' failed on the 'min' tag")
 }
 
 // isEven is an example custom validation function that checks if a number is even.

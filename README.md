@@ -17,13 +17,17 @@
   - [Path Parameters](#3-path-parameters)
   - [Request Body](#4-request-body)
   - [Complete Example](#5-complete-example-combining-all-request-parts)
+  - [Using Go-Reqbind with gin](#6-using-go-reqbind-with-gin)
 - [Validation](#validation)
+  - [Validation Error Response](#validation-error-response)
   - [Custom Validations](#custom-validations)
 - [API Reference](#api-reference)
 - [Field Name Resolution](#field-name-resolution)
 - [Supported Types](#supported-types)
 - [Error Handling](#error-handling)
+- [Known Limits](#known-limits)
 - [Examples](#examples)
+- [Changelog](#changelog)
 - [Contributing](#contributing)
 - [License](#license)
 - [Acknowledgments](#acknowledgments)
@@ -32,9 +36,11 @@
 
 - 🔄 **Automatic Unmarshaling**: Extract data from headers, query parameters, path parameters, and request bodies into Go structs
 - ✅ **Built-in Validation**: Integrated with [go-playground/validator](https://github.com/go-playground/validator) for robust validation
-- 🎯 **Custom Validations**: Support for custom validation functions
+- 🎯 **Custom Validations**: Register custom validation functions, struct-level validations and aliases
 - 📝 **Nested Structures**: Handle complex nested query parameters and JSON bodies
-- 🔍 **Detailed Error Messages**: Get clear, structured validation error messages
+- 🔍 **Addressable Errors**: Every violation carries the failing rule, the request name, and a JSON pointer, query parameter or header
+- 🧭 **Clear Error Contract**: Client mistakes, unreadable bodies and server bugs are told apart by the return values
+- ⚡ **Long-lived Binder**: One validator per process, safe for concurrent use
 - 🏷️ **Flexible Tagging**: Use struct tags to map request data to struct fields
 
 ## Installation
@@ -49,7 +55,11 @@ go get go.companyinfo.dev/go-reqbind
 package main
 
 import (
+    "encoding/json"
+    "errors"
+    "log"
     "net/http"
+
     "go.companyinfo.dev/go-reqbind"
 )
 
@@ -60,20 +70,39 @@ type CreateUserRequest struct {
     } `goReq:"body"`
 }
 
+// Build the binder once, at startup, and share it: it is safe for concurrent use.
+var binder *reqbind.Binder
+
+func main() {
+    var err error
+    binder, err = reqbind.New(reqbind.Config{MaxBodyBytes: 1 << 20})
+    if err != nil {
+        log.Fatal(err)
+    }
+    http.HandleFunc("POST /users", handler)
+    log.Fatal(http.ListenAndServe(":8080", nil))
+}
+
 func handler(w http.ResponseWriter, r *http.Request) {
     req := &CreateUserRequest{}
-    
-    validationErrors, err := reqbind.UnmarshalAndValidate(*r, req, nil)
-    if err != nil {
-        http.Error(w, err.Error(), http.StatusInternalServerError)
+
+    violations, err := binder.Bind(r, req, nil)
+    switch {
+    case errors.Is(err, reqbind.ErrEmptyBody),
+        errors.Is(err, reqbind.ErrInvalidJSON),
+        errors.Is(err, reqbind.ErrBodyTooLarge):
+        http.Error(w, "unreadable request body", http.StatusBadRequest) // the body cannot be read
+        return
+    case err != nil:
+        http.Error(w, "internal error", http.StatusInternalServerError) // a bug on the server side
+        return
+    case len(violations) > 0:
+        w.Header().Set("Content-Type", "application/json")
+        w.WriteHeader(http.StatusBadRequest) // the client is at fault
+        _ = json.NewEncoder(w).Encode(violations)
         return
     }
-    
-    if validationErrors != nil {
-        // Handle validation errors
-        return
-    }
-    
+
     // Use req.Body.Name and req.Body.Email
 }
 ```
@@ -82,16 +111,18 @@ func handler(w http.ResponseWriter, r *http.Request) {
 
 ### Basic Concepts
 
-Go-Reqbind uses struct tags to identify which parts of the HTTP request should be unmarshaled:
+Go-Reqbind uses struct tags on the **top-level** fields of the target struct (the *containers*) to decide which part of the HTTP request each one is bound from:
 
 - `goReq:"header"` - Extract from HTTP headers
 - `goReq:"query"` - Extract from query parameters
-- `goReq:"path"` - Extract from path parameters (requires URL template)
-- `goReq:"body"` - Extract from request body (JSON)
+- `goReq:"path"` - Extract from path parameters (needs `BindOptions.PathParam` or `BindOptions.URLTemplate`)
+- `goReq:"body"` - Extract from the request body (JSON); `goReq:"body,omitempty"` also accepts an empty body
+
+The container a field sits in, and nothing else, decides where a violation is reported (`Source.Pointer`, `Source.Parameter` or `Source.Header`). Fields outside any container are not bound, but they are validated.
 
 ### 1. Query Parameters
 
-Go-Reqbind supports nested query parameters using bracket notation (e.g., `filter[user][name]=value`).
+Go-Reqbind supports nested query parameters using bracket notation (e.g., `filter[user][name]=value`). Key names and inner keys may contain letters, digits, `_` and `-`.
 
 #### Example 1: Simple Query Parameters
 
@@ -138,12 +169,12 @@ type MyRequest struct {
         Name   string `goReq:"name"`
         Filter struct {
             User struct {
-                Id        string `goReq:"userID"`
+                ID      string `goReq:"userID"`
                 Profile struct {
                     Age struct {
                         Min uint8 `goReq:"min"`
                         Max uint8 `goReq:"max"`
-                    } `goReq:"ageRange"`
+                    } `goReq:"age_range"`
                 } `goReq:"profile"`
             }
         }
@@ -155,19 +186,21 @@ type MyRequest struct {
 
 #### Example 4: Arrays in Query Parameters
 
+A slice field takes comma-separated values; each element is converted to the element type. A repeated key adds its elements in order, so `?ids=1,2&ids=3` binds `[1 2 3]`. A scalar field receives all values of a repeated key joined with `,`, so `?page=1&page=2` is a type error for an `int`.
+
 ```go
 type SearchRequest struct {
     QueryParams struct {
         Filter struct {
             User struct {
                 Interests []string
-                Tags      []string
+                IDs       []int `goReq:"ids"`
             }
         }
     } `goReq:"query"`
 }
 
-// URL: /search?filter[user][interests]=coding,reading,traveling&filter[user][tags]=developer,go
+// URL: /search?filter[user][interests]=coding,reading,traveling&filter[user][ids]=1,2,3
 ```
 
 #### Example 5: Pointers for Optional Values
@@ -190,6 +223,8 @@ type FilterRequest struct {
 
 #### Example 6: Maps in Query Parameters
 
+The last inner key on a map field is the map key. An `any` element receives the value as a string; any other element type is converted like a scalar field.
+
 ```go
 type SearchRequest struct {
     QueryParams struct {
@@ -202,6 +237,11 @@ type SearchRequest struct {
 // URL: /search?filter[metadata][reportType]=general-report&filter[metadata][domain]=nl
 ```
 
+#### Unknown and malformed keys
+
+- A key that parses but names nothing bindable (no such field, an inner key on a scalar, a key that stops at a struct, a `goReq:"-"` or unexported field) is **ignored** by default, so cache busters like `?_=123` do no harm. With `BindOptions.DisallowUnknownQuery` it becomes a violation with `Tag: "unknown"`.
+- A key that does not parse (`filter[]`, `filter[a`, `filter]a[`, `[a]`, `a[b]c`, other characters) is **always** a violation with `Tag: "malformed"` and the raw key in `Source.Parameter`.
+
 ### 2. Headers
 
 Extract HTTP headers into struct fields. Header matching is case-insensitive.
@@ -212,44 +252,56 @@ type MyRequest struct {
         UserID         string   `goReq:"X-User-Id" validate:"required"`
         ContentType    string   `goReq:"Content-Type"`
         AcceptEncoding []string `goReq:"Accept-Encoding"`
+        RetryCount     int      `goReq:"X-Retry-Count"`
     } `goReq:"header"`
 }
 
 // Headers:
 // X-User-Id: user-123
 // Content-Type: application/json
-// Accept-Encoding: gzip, deflate, br
+// Accept-Encoding: gzip
+// Accept-Encoding: deflate
 ```
 
 **Note**:
-- Header names are matched case-insensitively
-- Multiple values for the same header are joined with commas for strings, or stored as a slice for slice fields
-- Use `goReq:"-"` to skip a field during unmarshaling but still validate it
+- Header names are matched case-insensitively.
+- A scalar field receives **all** values of the header joined with `,`. So a header sent twice (`X-Retry-Count: 1` and `X-Retry-Count: 2`) gives `"1,2"`, which is a type error for an `int` field.
+- A slice field receives one element per header value, each converted on its own. A single value is **not** split on commas (`Accept-Encoding: gzip, br` is one element).
+- A field without a `goReq` tag matches the header named after its Go name (`Accept` → `Accept`).
+- Use `goReq:"-"` to skip a field during unmarshaling but still validate it.
 
 ### 3. Path Parameters
 
-Path parameters require a URL template to extract values from the URL path.
+Path parameters come from your router through `BindOptions.PathParam` (for gin, pass `ctx.Param`; for Go 1.22+ `net/http` patterns, `r.PathValue`), or are extracted from `r.URL.Path` with `BindOptions.URLTemplate`. `PathParam` takes precedence when both are set.
 
 ```go
 type GetUserProfileRequest struct {
     PathParams struct {
         UserID string `goReq:"userID" validate:"uuid"`
-        Year   string `goReq:"year"`
+        Year   int    `goReq:"year"`
     } `goReq:"path"`
 }
 
 // URL: /api/users/6f3c1b3e-9d42-4f7a-8b8a-3b8d2e2e7c91/profile/2024
-// Template: /api/users/:userID/profile/:year
 
-options := &reqbind.Options{
+// With the router's lookup:
+violations, err := binder.Bind(r, req, &reqbind.BindOptions{PathParam: r.PathValue})
+
+// Or with a template:
+violations, err := binder.Bind(r, req, &reqbind.BindOptions{
     URLTemplate: "/api/users/:userID/profile/:year",
-}
-validationErrors, err := reqbind.UnmarshalAndValidate(*r, req, options)
+})
 ```
+
+**Note**:
+- A path value that does not convert (e.g. `abc` for an `int`) is a violation with `Tag: "type"`.
+- A path parameter the route does not supply is a **server error**: the route and the struct disagree. An empty value counts as missing (gin cannot tell the two apart), so a path parameter can never bind as `""`.
+- A path container with neither `PathParam` nor `URLTemplate` set is a server error.
+- `URLTemplate` matches as a **prefix**; see [Known Limits](#known-limits).
 
 ### 4. Request Body
 
-Extract JSON request body into struct fields. Uses standard `json` tags.
+Extract the JSON request body into struct fields. Uses standard `json` tags and `encoding/json` rules. The body container may be a struct or a pointer to a struct.
 
 ```go
 type CreateUserProfileRequest struct {
@@ -282,6 +334,14 @@ type CreateUserProfileRequest struct {
 // }
 ```
 
+**Note**:
+- The body is read once per `Bind`, through `http.MaxBytesReader` when `Config.MaxBodyBytes` is set.
+- A member of the wrong JSON type is a violation with `Tag: "type"` and its pointer. With `Config.DisallowUnknownFields`, a member no field accepts is a violation with `Tag: "unknown"`; by default it is ignored.
+- An empty body (no bytes, or only whitespace) is `ErrEmptyBody`, unless `BindOptions.EmptyBodyIsZero` is set or the container is tagged `goReq:"body,omitempty"`: then the container is the zero value and is still validated.
+- `BindOptions.RestoreBody` puts the bytes back on `r.Body`, so a later reader still sees them.
+- A failed decode leaves the target's body container untouched.
+- JSON:API documents need no special casing: a failure in `{"data":{"type":…,"attributes":{"sizeBytes":…}}}` points at `/data/attributes/sizeBytes`.
+
 ### 5. Complete Example: Combining All Request Parts
 
 ```go
@@ -291,11 +351,11 @@ type GetUserRequest struct {
         ContentType    string   `goReq:"Content-Type"`
         AcceptEncoding []string `goReq:"Accept-Encoding"`
     } `goReq:"header"`
-    
+
     PathParams struct {
         UserID string `goReq:"userID" validate:"uuid"`
     } `goReq:"path"`
-    
+
     QueryParams struct {
         Filter struct {
             User struct {
@@ -304,7 +364,7 @@ type GetUserRequest struct {
                     FirstName string `validate:"required,min=2,max=50"`
                     LastName  string `validate:"required,min=2,max=50"`
                     Email     string `validate:"required,email"`
-                    Age       uint8  `validate:"required,numeric,gte=18,lte=120"`
+                    Age       uint8  `validate:"required,gte=18,lte=120"`
                     Gender    string `validate:"omitempty,oneof=male female prefer_not_to"`
                 }
                 Address struct {
@@ -321,33 +381,47 @@ type GetUserRequest struct {
 
 func handler(w http.ResponseWriter, r *http.Request) {
     req := &GetUserRequest{}
-    
-    options := &reqbind.Options{
+
+    violations, err := binder.Bind(r, req, &reqbind.BindOptions{
         URLTemplate: "/api/users/:userID",
-    }
-    
-    validationErrors, err := reqbind.UnmarshalAndValidate(*r, req, options)
+    })
     if err != nil {
+        // See Error Handling: a sentinel means an unreadable body, anything else is a server bug.
         http.Error(w, err.Error(), http.StatusInternalServerError)
         return
     }
-    
-    if validationErrors != nil {
-        // Return validation errors
+
+    if len(violations) > 0 {
         w.Header().Set("Content-Type", "application/json")
         w.WriteHeader(http.StatusBadRequest)
-        json.NewEncoder(w).Encode(validationErrors)
+        _ = json.NewEncoder(w).Encode(violations)
         return
     }
-    
+
     // Process the request
     // Access: req.Header.UserID, req.PathParams.UserID, req.QueryParams.Filter.User.Name, etc.
 }
 ```
 
+### 6. Using Go-Reqbind with gin
+
+Pass gin's `ctx.Request` and `ctx.Param`; the library itself does not depend on gin.
+
+```go
+router.PUT("/documents/:documentID", func(ctx *gin.Context) {
+    req := &UpdateDocumentRequest{}
+    violations, err := binder.Bind(ctx.Request, req, &reqbind.BindOptions{PathParam: ctx.Param})
+    // handle violations and err as in the Quick Start
+})
+```
+
+A runnable version lives in [examples/gin](./examples/gin/). It is a separate Go module, so gin stays out of this module's dependencies.
+
 ## Validation
 
-Go-Reqbind integrates with [go-playground/validator](https://github.com/go-playground/validator) for validation. Use the `validate` tag on struct fields.
+Go-Reqbind integrates with [go-playground/validator](https://github.com/go-playground/validator) for validation. Use the `validate` tag on struct fields. `New` builds the validator once, with `validator.WithRequiredStructEnabled()`.
+
+Rules run on the whole target struct, but only when binding produced no violation: while any path, query, header or body value failed to convert, rules are not run.
 
 ### Common Validation Tags
 
@@ -363,39 +437,85 @@ Go-Reqbind integrates with [go-playground/validator](https://github.com/go-playg
 
 ### Validation Error Response
 
-Validation errors are returned as a slice of `ValidationError` structs:
+Violations are returned as a slice of `ValidationError`:
 
 ```go
 type ValidationError struct {
     Detail string `json:"detail"`
     Source struct {
-        Pointer   string `json:"pointer,omitempty"`   // For body errors (JSON pointer)
-        Parameter string `json:"parameter,omitempty"` // For query/path errors
-        Header    string `json:"header,omitempty"`    // For header errors
+        Pointer   string `json:"pointer,omitempty"`   // body: RFC 6901 JSON pointer, e.g. /data/attributes/sizeBytes
+        Parameter string `json:"parameter,omitempty"` // query or path: the name as the client sent it, e.g. page[number]
+        Header    string `json:"header,omitempty"`    // header: the goReq name, e.g. X-User-Id
     } `json:"source,omitempty"`
+
+    Tag   string `json:"tag,omitempty"`   // the failing rule, see below
+    Param string `json:"param,omitempty"` // the rule's parameter, e.g. "notify re-verify" for oneof=notify re-verify
+    Field string `json:"field,omitempty"` // the request name of the failing field (leaf only)
 }
+```
+
+`Tag`, `Param` and `Field` are `omitempty`, so a consumer that only knows `{detail, source}` keeps working. One `Source` member is set, chosen by the container.
+
+**`Tag` values:**
+
+| Tag | Meaning |
+|---|---|
+| a validator tag (`required`, `oneof`, `min`, …) | A validation rule failed. For an alias, the alias name. |
+| `type` | A value does not convert to its field's type: a body member of the wrong JSON type, or a path, query or header value that does not parse (`abc` for an `int`, an empty `?page=` for an `int`, a bad uuid, …). |
+| `unknown` | A body member no field accepts (`Config.DisallowUnknownFields`), or a query key that names nothing bindable (`BindOptions.DisallowUnknownQuery`). |
+| `malformed` | A query key that does not parse, e.g. `filter[]` or `filter[a`. `Field` is empty. |
+
+**`Field`** is the request name of the deepest struct field: the json name in the body, the goReq name for path, query and header (an untagged header field uses its Go name; an untagged path or query field uses its Go name with the first letter lower-cased). A failing slice element, map key or map value is named after the collection that holds it (e.g. `labels`); key and value failures are told apart by `Tag`. A failure on the body container itself has an empty `Field` and the root pointer `""`. `Source` always carries the full location.
+
+**`Source.Parameter`** for a query violation is the key as the client sent it (`page[number]`, `filter[entityId]`), even when its case differs from the Go field. Parts of the path the client did not send keep their canonical name.
+
+**`Detail`** defaults to the v0.1.0 text, so existing callers see no difference:
+
+```
+Key: '<pointer, parameter or header>' Error:Field validation for '<name>' failed on the '<tag>' tag
+```
+
+Note that `<name>` in the default text is the **validator's** field name, which is not always the request name in `Field`: an untagged query field shows its Go name (`'Number'` where `Field` is `number`), and a slice or map element shows the element (`'labels[a]'` where `Field` is `labels`). Set `Config.DetailFunc` to build your own text. It receives the fully populated `ValidationError`, with `Detail` holding the default text, so it can fall back to that:
+
+```go
+binder, err := reqbind.New(reqbind.Config{
+    DetailFunc: func(e reqbind.ValidationError) string {
+        switch e.Tag {
+        case "required":
+            return e.Field + " is required"
+        case "type":
+            return e.Field + " has the wrong type"
+        default:
+            return e.Detail // keep the default text
+        }
+    },
+})
 ```
 
 #### Example: Handling Validation Errors
 
 ```go
-validationErrors, err := reqbind.UnmarshalAndValidate(*r, req, options)
+violations, err := binder.Bind(r, req, nil)
 if err != nil {
-    // Handle unmarshaling error
+    // Unreadable body or server bug, see Error Handling
     return
 }
 
-if validationErrors != nil {
-    for _, ve := range validationErrors {
-        fmt.Printf("Error in %s: %s\n", ve.Source.Parameter, ve.Detail)
-    }
-    return
+for _, ve := range violations {
+    fmt.Printf("%s at %s%s%s: %s\n", ve.Tag, ve.Source.Pointer, ve.Source.Parameter, ve.Source.Header, ve.Detail)
 }
+```
+
+Examples, serialised:
+
+```json
+{"detail":"Key: '/count' Error:Field validation for 'count' failed on the 'type' tag","source":{"pointer":"/count"},"tag":"type","field":"count"}
+{"detail":"Key: 'page[number]' Error:Field validation for 'Number' failed on the 'min' tag","source":{"parameter":"page[number]"},"tag":"min","param":"1","field":"number"}
 ```
 
 ### Custom Validations
 
-You can register custom validation functions:
+Register custom validation functions once, when the binder is built:
 
 ```go
 // Define custom validation function
@@ -413,15 +533,19 @@ type MyRequest struct {
     } `goReq:"body"`
 }
 
-// Register custom validation
-options := &reqbind.Options{
+binder, err := reqbind.New(reqbind.Config{
     CustomValidations: map[string]validator.Func{
         "is-even": isEven,
     },
-}
-
-validationErrors, err := reqbind.UnmarshalAndValidate(*r, req, options)
+    // For anything else the validator supports: struct-level validations, aliases, …
+    RegisterValidator: func(v *validator.Validate) error {
+        v.RegisterAlias("short", "max=3")
+        return nil
+    },
+})
 ```
+
+`New` registers its field-name function first, then `CustomValidations`, then calls `RegisterValidator`, so the hook can override earlier registrations. A failing registration makes `New` return an error. A `validate` tag that is not registered at all makes `Bind` return a server-fault error carrying the validator's message (`Undefined validation function '…' on field '…'`), on every call with that type, instead of panicking.
 
 ### Example: Validation with Nested Slices
 
@@ -442,98 +566,167 @@ type MyRequest struct {
 //     {
 //       "profiles": [
 //         {"name": "John Doe"},
-//         {"name": "Bob"}  // This will fail validation (min=4)
+//         {"name": "Bob"}  // fails min=4 at /users/0/profiles/1/name
 //       ]
 //     }
 //   ]
 // }
 ```
 
+Rule-failure pointers include slice indexes and map keys, escaped per RFC 6901 (`~` → `~0`, `/` → `~1`), so a failure under the map key `a/b` points at `/m/a~1b`. Query names use bracket notation without escaping.
+
 ## API Reference
 
-### Functions
+### `New(cfg Config) (*Binder, error)`
 
-#### `Unmarshal(request http.Request, target any, urlTemplate string) error`
-
-Unmarshals an HTTP request into the target struct without validation.
-
-**Parameters:**
-- `request`: The HTTP request to unmarshal
-- `target`: Pointer to a struct that will be populated
-- `urlTemplate`: URL template for path parameter extraction (e.g., `/users/:id`)
-
-**Returns:**
-- `error`: Error if unmarshaling fails
-
-#### `UnmarshalAndValidate(request http.Request, target any, options *Options) ([]ValidationError, error)`
-
-Unmarshals an HTTP request into the target struct and validates it.
-
-**Parameters:**
-- `request`: The HTTP request to unmarshal
-- `target`: Pointer to a struct that will be populated
-- `options`: Optional configuration (can be `nil`)
-
-**Returns:**
-- `[]ValidationError`: Slice of validation errors (nil if validation passes)
-- `error`: Error if unmarshaling fails
-
-#### `Options` Struct
+Builds a `Binder` with a single validator. Build one per process (or per configuration) and reuse it: the validator caches struct metadata per type.
 
 ```go
-type Options struct {
-    URLTemplate       string                    // URL template for path parameters
-    CustomValidations map[string]validator.Func // Custom validation functions
+type Config struct {
+    // CustomValidations maps validation tags to their functions.
+    CustomValidations map[string]validator.Func
+
+    // RegisterValidator is called by New with the binder's validator, for struct-level
+    // validations, aliases or anything else. A non-nil error makes New fail with it.
+    RegisterValidator func(*validator.Validate) error
+
+    // DetailFunc builds the Detail of every violation. Nil keeps the default text.
+    DetailFunc func(ValidationError) string
+
+    // MaxBodyBytes caps the request body; a larger body gives ErrBodyTooLarge. 0 = no limit.
+    MaxBodyBytes int64
+
+    // DisallowUnknownFields makes a body member no field accepts a violation with Tag "unknown".
+    DisallowUnknownFields bool
 }
 ```
 
+### `(*Binder).Bind(r *http.Request, target any, opts *BindOptions) ([]ValidationError, error)`
+
+Decodes `r` into `target`, which must be a pointer to a struct, and validates the result. **`Bind` is safe for concurrent use**: one `Binder` can serve every request, and all per-request state lives in the call. A nil `opts` means all defaults. See [Error Handling](#error-handling) for the return values.
+
+```go
+type BindOptions struct {
+    // PathParam returns the named path parameter, e.g. gin's ctx.Param or r.PathValue.
+    // It takes precedence over URLTemplate.
+    PathParam func(name string) string
+
+    // URLTemplate (e.g. "/users/:id") extracts path parameters from r.URL.Path when
+    // PathParam is nil. Matched as a prefix, see Known Limits.
+    URLTemplate string
+
+    // RestoreBody puts the bytes Bind read back on r.Body.
+    RestoreBody bool
+
+    // EmptyBodyIsZero binds an empty body as the zero value and still validates it,
+    // instead of returning ErrEmptyBody.
+    EmptyBodyIsZero bool
+
+    // DisallowUnknownQuery reports a query key that names nothing bindable as a
+    // violation with Tag "unknown", instead of ignoring it.
+    DisallowUnknownQuery bool
+}
+```
+
+### Sentinel errors
+
+| Error | Meaning |
+|---|---|
+| `ErrEmptyBody` | A body container is bound but the body is empty or whitespace only (or `r.Body` is nil). |
+| `ErrInvalidJSON` | The body is not one well-formed JSON value: a syntax error, a truncated document, or data after the first value. |
+| `ErrBodyTooLarge` | The body is larger than `Config.MaxBodyBytes`. |
+
+Each wraps its cause, so test with `errors.Is`; `errors.As` still finds the underlying `*json.SyntaxError` or `*http.MaxBytesError`.
+
+### Deprecated entry points
+
+The v0.1.0 API keeps its signatures and still works, as thin wrappers over a throwaway binder, but it builds a new validator on every call. Migrate to `New` and `Bind`.
+
+| Deprecated | Replacement |
+|---|---|
+| `UnmarshalAndValidate(request http.Request, target any, options *Options) ([]ValidationError, error)` | `New(Config{CustomValidations: …})` once, then `binder.Bind(r, target, &BindOptions{URLTemplate: …})` |
+| `Unmarshal(request http.Request, target any, urlTemplate string) error` | `Bind`. `Unmarshal` does not validate; it returns the first binding violation as an error carrying its `Detail`. |
+| `Options{URLTemplate, CustomValidations}` | `Config` and `BindOptions` |
+| `NewCustomValidator`, `CustomValidator.Validate` | `New` and `Bind` |
+| `ErrMalformedQueryString`, `ErrEmptyQueryParam` | No longer returned: a malformed query key is a violation with `Tag: "malformed"`. |
+
 ## Field Name Resolution
 
-Go-Reqbind uses the following priority to resolve field names:
-
-1. **Struct tag** (`goReq` tag) - If present, uses the tag value
-2. **Field name** - Converts the query parameter name to TitleCase and matches against struct field names
+**Query parameters.** A key, or an inner key, matches the exported field whose `goReq` tag equals it, or whose Go name equals it with the first letter upper-cased (`page` → `Page`, `firstName` → `FirstName`). A field tagged `goReq:"-"` and an unexported field are never bound. A target has at most one `goReq:"query"` field; nested structs inside it bind bracket keys such as `filter[status]`. A second query field makes `Bind` return an error.
 
 For example:
-- Query param `name` matches field `Name` or field with tag `goReq:"name"`
-- Query param `filter[user][email]` matches nested struct `Filter.User.Email` or field with tag `goReq:"email"`
+- Query param `name` matches field `Name` or a field with tag `goReq:"name"`
+- Query param `filter[user][email]` matches the nested struct `Filter.User.Email`, or the same path through fields tagged `goReq:"filter"`, `goReq:"user"` and `goReq:"email"`
+
+**Headers and path parameters** are matched by the `goReq` tag. Without a tag, a header field uses its Go name (`Accept`), matched case-insensitively, and a path field uses its Go name with the first letter lower-cased (`CompanyID` → `:companyID`). A field tagged `goReq:"-"` and an unexported field are never bound.
+
+**Body members** follow `encoding/json` rules (the `json` tag, then a case-insensitive match on the Go name).
+
+**Reported names.** Violations use request names: the json name in the body, the `goReq` name for headers and path parameters, and for query parameters the key as the client sent it. The validator's own field name (`FieldError.Field()`, used in the default `Detail` text) prefers the `goReq` tag, then the `json` tag, then the Go name.
 
 ## Supported Types
 
-### Query Parameters
+### Path, query and header values
+
+A value from the path, the query string or a header can be bound to:
+
 - `string`
-- `int`, `int8`, `int16`, `int32`, `int64`
-- `uint`, `uint8`, `uint16`, `uint32`, `uint64`
+- `bool` (`strconv.ParseBool`: `true`, `false`, `1`, `0`, `t`, `f`, …)
+- `int`, `int8`, `int16`, `int32`, `int64` (base 10; overflow is a type error)
+- `uint`, `uint8`, `uint16`, `uint32`, `uint64` (base 10; overflow is a type error)
 - `float32`, `float64`
-- `[]string` (comma-separated values)
-- `*int` (pointers for optional values)
-- `map[string]any`
+- any type whose pointer implements `encoding.TextUnmarshaler` (`uuid.UUID`, `time.Time`, custom enums). This is checked first, so a named string or int type with its own `UnmarshalText` keeps its checks.
+- a pointer `*T` to any of these (allocated only when a value is bound)
+- named types of these kinds (`type Status string`)
 
-### Headers
-- `string`
-- `int`
-- `[]string`
+An empty value is converted like any other, so `?page=` on an `int` field is a type error, and on a `string` field binds `""`.
 
-### Path Parameters
-- `string`
-- `int`
+On top of that:
+
+| Source | Also supports |
+|---|---|
+| Query | `[]T`, including named slice types (comma-separated values, repeated keys appended in order, each element converted); `map[string]T` and `map[string]any`, including named string key types; nested structs and pointers to structs; a top-level `map[string]T` query container binds every key |
+| Header | `[]T` (one element per header value) |
+| Path | scalars only |
+
+A value that does not convert is a violation with `Tag: "type"`, and the field is left untouched. A field whose type cannot be bound (e.g. a `chan`, a `[]Struct` query leaf, a non-string map key) is a server error, never a panic.
 
 ### Request Body
-- Any type supported by `encoding/json`
+
+- Any type supported by `encoding/json`. The body container must be a struct or a pointer to a struct.
 
 ## Error Handling
 
-### Unmarshaling Errors
+`Bind` returns `([]ValidationError, error)`. The rule is:
 
-If unmarshaling fails (e.g., invalid JSON, malformed query string), `Unmarshal` and `UnmarshalAndValidate` return an error.
+> **A `nil` error with violations means the client is at fault. A sentinel (`ErrEmptyBody`, `ErrInvalidJSON`, `ErrBodyTooLarge`) means the body is unreadable. Any other error is a bug on the server side.**
 
-### Validation Errors
+| Result | Cause | Typical response |
+|---|---|---|
+| `violations, nil` | Rule failures; path, query or header values that do not convert; a wrong-typed body member; malformed query keys; unknown query keys or body members when disallowed | `400` / `422` with the violations |
+| `nil, ErrEmptyBody` / `ErrInvalidJSON` / `ErrBodyTooLarge` | The body cannot be read as one JSON value | `400` (or `413` for `ErrBodyTooLarge`) |
+| `nil, any other error` | `r` is nil; `target` is not a pointer to a struct; a field type that cannot be bound; a body container that is not a struct; a path parameter the route does not supply; a path container with neither `PathParam` nor `URLTemplate`; a `validate` tag that was never registered; a body read failure other than the size limit | `500`, and fix the code |
+| `nil, nil` | Bound and valid | — |
 
-If validation fails, `UnmarshalAndValidate` returns a slice of `ValidationError` structs with detailed information about each validation failure.
+Violations are collected across all containers in struct-field order (query keys in sorted order), so one response can hold a header, a path and a query violation together. A body yields at most one decode violation (see [Known Limits](#known-limits)). Rules only run when no value failed to convert.
+
+## Known Limits
+
+- **Body type-error pointers** come from `encoding/json`, so they depend on the Go version you build with. Up to Go 1.26 (or with `GOEXPERIMENT=nojsonv2`), `encoding/json` omits slice indexes and stops at map boundaries: `{"data":[{"attributes":{"sizeBytes":"x"}}]}` gives `/data/attributes/sizeBytes`, and `{"m":{"k":{"n":"x"}}}` gives `/m`. From Go 1.27 the same inputs give `/data/0/attributes/sizeBytes` and `/m/k/n`; the pointer still stops at a map when a key containing `.` can be read more than one way. Pointers for rule failures and for unknown members (`Config.DisallowUnknownFields`) **always** include indexes and map keys, e.g. `/items/1/name`.
+- **One body decode violation.** `encoding/json` stops at the first wrong-typed (or unknown) member, so only that one is reported. Trailing data after the JSON value wins over it, as `ErrInvalidJSON`.
+- **Unparseable query pairs are dropped silently.** `net/url` drops pairs it cannot parse (bad `%` escapes, `;` separators) before Go-Reqbind sees them, so they are never reported.
+- **A path parameter can never bind as an empty string.** An empty value is treated as missing, which is a server error.
+- **A `[]Struct` query leaf is unsupported** and is a server error.
+- **`URLTemplate` matches as a prefix.** `/items/1/extra` matches `/items/:id` and binds `id=1`; segments after the template are ignored. Use `PathParam` with your router's lookup when you need exact matching.
+- **The default `Detail` text uses the validator's field name** (the Go name for untagged query fields, `labels[a]` for elements), not the request name in `Field`. Use `DetailFunc` if that matters.
 
 ## Examples
 
 For complete, runnable examples covering all features, see the [examples/](./examples/) directory.
+
+## Changelog
+
+See [CHANGELOG.md](./CHANGELOG.md).
 
 ## Contributing
 

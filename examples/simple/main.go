@@ -45,11 +45,17 @@ func main() {
 	req := httptest.NewRequest(http.MethodPost, "/users", strings.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
 
-	// Unmarshal and validate.
-	request := &SimpleCreateUserRequest{}
-	validationErrors, err := reqbind.UnmarshalAndValidate(*req, request, nil)
+	// Build the binder once (e.g. at startup) and reuse it for every request.
+	binder, err := reqbind.New(reqbind.Config{})
 	if err != nil {
-		log.Fatalf("Error unmarshaling request: %v", err)
+		log.Fatalf("Error building binder: %v", err)
+	}
+
+	// Bind and validate.
+	request := &SimpleCreateUserRequest{}
+	validationErrors, err := binder.Bind(req, request, nil)
+	if err != nil {
+		log.Fatalf("Error binding request: %v", err)
 	}
 
 	if validationErrors != nil {

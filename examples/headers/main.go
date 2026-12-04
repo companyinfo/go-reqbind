@@ -46,11 +46,17 @@ func main() {
 	req.Header.Add("Accept-Encoding", "br")
 	req.Header.Set("User-Agent", "MyApp/1.0")
 
-	// Unmarshal and validate.
-	request := &AuthenticatedRequest{}
-	validationErrors, err := reqbind.UnmarshalAndValidate(*req, request, nil)
+	// Build the binder once (e.g. at startup) and reuse it for every request.
+	binder, err := reqbind.New(reqbind.Config{})
 	if err != nil {
-		log.Fatalf("Error unmarshaling request: %v", err)
+		log.Fatalf("Error building binder: %v", err)
+	}
+
+	// Bind and validate.
+	request := &AuthenticatedRequest{}
+	validationErrors, err := binder.Bind(req, request, nil)
+	if err != nil {
+		log.Fatalf("Error binding request: %v", err)
 	}
 
 	if validationErrors != nil {

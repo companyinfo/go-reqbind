@@ -63,19 +63,22 @@ func main() {
 	req := httptest.NewRequest(http.MethodPost, "/users", strings.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
 
-	// Register custom validations.
-	options := &reqbind.Options{
+	// Register custom validations once, when the binder is built.
+	binder, err := reqbind.New(reqbind.Config{
 		CustomValidations: map[string]validator.Func{
 			"is-even":   isEven,
 			"past-year": isPastYear,
 		},
+	})
+	if err != nil {
+		log.Fatalf("Error building binder: %v", err)
 	}
 
-	// Unmarshal and validate.
+	// Bind and validate.
 	request := &CustomValidationRequest{}
-	validationErrors, err := reqbind.UnmarshalAndValidate(*req, request, options)
+	validationErrors, err := binder.Bind(req, request, nil)
 	if err != nil {
-		log.Fatalf("Error unmarshaling request: %v", err)
+		log.Fatalf("Error binding request: %v", err)
 	}
 
 	if validationErrors != nil {

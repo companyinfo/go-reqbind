@@ -36,12 +36,12 @@ jobs:
         fi
 
     - name: go-vet
-      run: go vet $(go list ./... | grep -v /examples)
+      run: go vet ./...
 
     - name: revive
       run: |
         go install github.com/mgechev/revive@v1.3.2
-        revive -config .revive.toml -formatter friendly $(go list ./... | grep -v /examples)
+        revive -config .revive.toml -formatter friendly ./...
 
   test:
     name: Test
@@ -62,4 +62,4 @@ jobs:
         cache-dependency-path: go.sum
 
     - name: Test Go-Reqbind
-      run: go test -race -v $(go list ./... | grep -v /examples)
+      run: go test -race -v ./...

@@ -70,11 +70,17 @@ func main() {
 
 	req := httptest.NewRequest(http.MethodGet, url, nil)
 
-	// Unmarshal and validate.
-	request := &SearchUsersRequest{}
-	validationErrors, err := reqbind.UnmarshalAndValidate(*req, request, nil)
+	// Build the binder once (e.g. at startup) and reuse it for every request.
+	binder, err := reqbind.New(reqbind.Config{})
 	if err != nil {
-		log.Fatalf("Error unmarshaling request: %v", err)
+		log.Fatalf("Error building binder: %v", err)
+	}
+
+	// Bind and validate.
+	request := &SearchUsersRequest{}
+	validationErrors, err := binder.Bind(req, request, nil)
+	if err != nil {
+		log.Fatalf("Error binding request: %v", err)
 	}
 
 	if validationErrors != nil {
