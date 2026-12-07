@@ -47,8 +47,16 @@ var (
 	ErrEmptyQueryParam = errors.New("empty query param")
 )
 
-// errUnknownQueryKey means a query key matches no field.
-var errUnknownQueryKey = errors.New("reqbind: unknown query key")
+// emptyTag is the violation Tag for a query key the client sent without a value, e.g. "?page=".
+const emptyTag = "empty"
+
+var (
+	// errUnknownQueryKey tells decodeQuery that a query key matches no field.
+	errUnknownQueryKey = errors.New("reqbind: unknown query key")
+
+	// errEmptyQueryValue tells decodeQuery that a key matching a field was sent without a value.
+	errEmptyQueryValue = errors.New("reqbind: query key has no value")
+)
 
 // ParsedQueryString represents a parsed and categorized query string parameter.
 type ParsedQueryString struct {
@@ -112,6 +120,8 @@ func decodeQuery(r *http.Request, field reflect.Value, s decodeSettings, names q
 		case err == nil:
 		case errors.Is(err, errInvalidScalar):
 			violations = append(violations, sourceViolation(loc, typeTag, s.detailFunc))
+		case errors.Is(err, errEmptyQueryValue):
+			violations = append(violations, sourceViolation(loc, emptyTag, s.detailFunc))
 		case errors.Is(err, errUnknownQueryKey):
 			if s.disallowUnknownQuery {
 				sent := pqs.names()
@@ -167,6 +177,12 @@ func bindQueryKey(pqs *ParsedQueryString, container reflect.Value, names queryNa
 	}
 	names.record(path.canonical, sent)
 	loc := fieldLocation{container: QueryParamTag, tokens: sent, field: path.field}
+
+	// "?page=" is a client mistake, e.g. an unset variable in a URL template, so it is reported
+	// instead of falling back to the default or the zero value.
+	if slices.Contains(pqs.Values, "") {
+		return loc, errEmptyQueryValue
+	}
 
 	field := container
 	for _, i := range path.indexes {
