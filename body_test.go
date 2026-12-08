@@ -171,7 +171,7 @@ func TestBind_WrongTypedMember(t *testing.T) {
 		ass.Equal("/count", ve[0].Source.Pointer)
 		ass.Empty(ve[0].Source.Parameter)
 		ass.Empty(ve[0].Source.Header)
-		ass.Equal("Key: '/count' Error:Field validation for 'count' failed on the 'type' tag", ve[0].Detail)
+		ass.Equal("member `/count` must be an integer", ve[0].Detail)
 	}
 	ass.Equal(0, target.Body.Count)
 }
@@ -391,7 +391,7 @@ func TestBind_UnknownMemberDisallowed(t *testing.T) {
 		ass.Equal("unknown", ve[0].Tag)
 		ass.Equal("zz", ve[0].Field)
 		ass.Equal("/zz", ve[0].Source.Pointer)
-		ass.Equal("Key: '/zz' Error:Field validation for 'zz' failed on the 'unknown' tag", ve[0].Detail)
+		ass.Equal("member `/zz` is not supported", ve[0].Detail)
 	}
 }
 
@@ -670,7 +670,7 @@ func TestUnmarshal_WrongTypedMemberIsError(t *testing.T) {
 
 	err := Unmarshal(*newBodyRequest(`{"count":"x"}`), target, "")
 
-	ass.EqualError(err, "Key: '/count' Error:Field validation for 'count' failed on the 'type' tag")
+	ass.EqualError(err, "member `/count` must be an integer")
 }
 
 func TestUnmarshal_EmptyBodyIsSentinel(t *testing.T) {

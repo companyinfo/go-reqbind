@@ -168,17 +168,18 @@ func TestBind_UnknownQueryKeyReportedWhenDisallowed(t *testing.T) {
 
 func TestBind_MalformedQueryKeyReported(t *testing.T) {
 	tests := []struct {
-		name string
-		key  string
+		name   string
+		key    string
+		detail string
 	}{
-		{name: "empty brackets", key: "filter[]"},
-		{name: "unclosed bracket", key: "filter[a"},
-		{name: "reversed brackets", key: "filter]a["},
-		{name: "nested brackets", key: "filter[[a]]"},
-		{name: "no name before brackets", key: "[a]"},
-		{name: "text after brackets", key: "filter[a]b"},
-		{name: "character outside the key alphabet", key: "filter[a.b]"},
-		{name: "empty key", key: ""},
+		{name: "empty brackets", key: "filter[]", detail: "parameter `filter[]` is malformed"},
+		{name: "unclosed bracket", key: "filter[a", detail: "parameter `filter[a` is malformed"},
+		{name: "reversed brackets", key: "filter]a[", detail: "parameter `filter]a[` is malformed"},
+		{name: "nested brackets", key: "filter[[a]]", detail: "parameter `filter[[a]]` is malformed"},
+		{name: "no name before brackets", key: "[a]", detail: "parameter `[a]` is malformed"},
+		{name: "text after brackets", key: "filter[a]b", detail: "parameter `filter[a]b` is malformed"},
+		{name: "character outside the key alphabet", key: "filter[a.b]", detail: "parameter `filter[a.b]` is malformed"},
+		{name: "empty key", key: "", detail: "the query string has a value without a parameter name"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -191,7 +192,7 @@ func TestBind_MalformedQueryKeyReported(t *testing.T) {
 				ass.Equal(malformedTag, ve[0].Tag)
 				ass.Equal(tt.key, ve[0].Source.Parameter)
 				ass.Empty(ve[0].Field)
-				ass.Equal("Key: '"+tt.key+"' Error:Field validation for '' failed on the 'malformed' tag", ve[0].Detail)
+				ass.Equal(tt.detail, ve[0].Detail)
 			}
 		})
 	}

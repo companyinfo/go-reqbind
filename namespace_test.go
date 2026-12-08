@@ -211,7 +211,7 @@ func TestBind_BodyDetailUsesJSONFieldName(t *testing.T) {
 
 	ass.NoError(err)
 	if ass.Len(ve, 1) {
-		ass.Equal("Key: '/firstName' Error:Field validation for 'firstName' failed on the 'required' tag", ve[0].Detail)
+		ass.Equal("member `/firstName` is required", ve[0].Detail)
 	}
 }
 
@@ -356,7 +356,7 @@ func TestBind_FieldOutsideContainerHasNoSource(t *testing.T) {
 		ass.Empty(ve[0].Source.Pointer)
 		ass.Empty(ve[0].Source.Parameter)
 		ass.Empty(ve[0].Source.Header)
-		ass.Equal("Key: 'Extra' Error:Field validation for 'Extra' failed on the 'required' tag", ve[0].Detail)
+		ass.Equal("field `Extra` is required", ve[0].Detail)
 	}
 }
 

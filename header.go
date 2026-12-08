@@ -53,7 +53,7 @@ func decodeHeaders(headers http.Header, fieldValues reflect.Value) ([]fieldLocat
 			err = setScalar(field, strings.Join(headerValues, ","))
 		}
 		if errors.Is(err, errInvalidScalar) {
-			failures = append(failures, fieldLocation{container: HeaderTag, tokens: []string{headerKey}, field: headerKey})
+			failures = append(failures, fieldLocation{container: HeaderTag, tokens: []string{headerKey}, field: headerKey, typ: field.Type()})
 		} else if err != nil {
 			return nil, fmt.Errorf("decode header %s: %w", headerKey, err)
 		}

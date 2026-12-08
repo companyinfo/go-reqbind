@@ -16,12 +16,9 @@ package reqbind
 
 import (
 	"errors"
-	"fmt"
 
 	"github.com/go-playground/validator/v10"
 )
-
-const fieldErrMsg = "Key: '%s' Error:Field validation for '%s' failed on the '%s' tag"
 
 // CustomValidator wraps the go-playground validator with custom validation support.
 //
@@ -119,15 +116,10 @@ func handleValidationError(input any, fieldError validator.FieldError, detailFun
 	default:
 		key = loc.parameter()
 	}
-	e.Detail = createDetail(fieldError, key)
+	e.Detail = ruleDetail(loc.subject(), fieldError.Tag(), fieldError.Param(), fieldError.Kind(), fieldError.Type())
 	if detailFunc != nil {
 		e.Detail = detailFunc(*e)
 	}
 
 	return e, nil
-}
-
-// createDetail formats a validation error detail message from the field error and key.
-func createDetail(fe validator.FieldError, key string) string {
-	return fmt.Sprintf(fieldErrMsg, key, fe.Field(), fe.Tag())
 }

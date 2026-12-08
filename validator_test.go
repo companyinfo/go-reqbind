@@ -65,11 +65,11 @@ func TestBind_DefaultDetailText(t *testing.T) {
 	ve := bindDetailTestRequest(t, Config{})
 
 	if ass.Len(ve, 5) {
-		ass.Equal("Key: 'X-User-Id' Error:Field validation for 'X-User-Id' failed on the 'required' tag", ve[0].Detail)
-		ass.Equal("Key: 'id' Error:Field validation for 'id' failed on the 'uuid' tag", ve[1].Detail)
-		ass.Equal("Key: 'page[number]' Error:Field validation for 'Number' failed on the 'min' tag", ve[2].Detail)
-		ass.Equal("Key: 'status' Error:Field validation for 'status' failed on the 'oneof' tag", ve[3].Detail)
-		ass.Equal("Key: '/user/name' Error:Field validation for 'name' failed on the 'required' tag", ve[4].Detail)
+		ass.Equal("header `X-User-Id` is required", ve[0].Detail)
+		ass.Equal("path parameter `id` must be a valid UUID", ve[1].Detail)
+		ass.Equal("parameter `page[number]` must be at least 1", ve[2].Detail)
+		ass.Equal("parameter `status` must be one of `a`, `b`", ve[3].Detail)
+		ass.Equal("member `/user/name` is required", ve[4].Detail)
 	}
 }
 
@@ -138,7 +138,7 @@ func TestBind_DetailFuncReceivesDefaultDetail(t *testing.T) {
 	}})
 
 	if ass.Len(ve, 5) {
-		ass.Equal("Key: 'X-User-Id' Error:Field validation for 'X-User-Id' failed on the 'required' tag", ve[0].Detail)
+		ass.Equal("header `X-User-Id` is required", ve[0].Detail)
 		ass.Equal("must be one of: a b", ve[3].Detail)
 	}
 }
@@ -227,7 +227,7 @@ func TestUnmarshalAndValidate_DefaultDetailAndRuleFields(t *testing.T) {
 
 	ass.NoError(err)
 	if ass.Len(ve, 5) {
-		ass.Equal("Key: 'status' Error:Field validation for 'status' failed on the 'oneof' tag", ve[3].Detail)
+		ass.Equal("parameter `status` must be one of `a`, `b`", ve[3].Detail)
 		ass.Equal("oneof", ve[3].Tag)
 		ass.Equal("a b", ve[3].Param)
 		ass.Equal("status", ve[3].Field)
@@ -248,7 +248,7 @@ func TestCustomValidatorValidate_DefaultDetailAndRuleFields(t *testing.T) {
 
 	ass.NoError(err)
 	if ass.Len(ve, 1) {
-		ass.Equal("Key: 'Name' Error:Field validation for 'name' failed on the 'required' tag", ve[0].Detail)
+		ass.Equal("field `Name` is required", ve[0].Detail)
 		ass.Equal("required", ve[0].Tag)
 		ass.Equal("Name", ve[0].Field)
 	}

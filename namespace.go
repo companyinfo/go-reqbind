@@ -32,6 +32,9 @@ type fieldLocation struct {
 	tokens    []string
 	// field fills ValidationError.Field.
 	field string
+	// typ is the Go type the value had to convert to. A type violation's Detail uses it to say what
+	// the client should have sent, e.g. "must be an integer".
+	typ reflect.Type
 }
 
 // pointer renders the location as a JSON pointer, e.g. "/items/0/name".
