@@ -149,23 +149,24 @@ func unmarshalBody(body []byte, target any, t reflect.Type, s decodeSettings) ([
 	var typeErr *json.UnmarshalTypeError
 	if errors.As(err, &typeErr) {
 		tokens := typeErrorTokens(t, typeErr.Field, typeErr.Type, typeErrorPathsIndexed())
-		return []ValidationError{bodyViolation(typeTag, tokens, leaf(tokens), s.detailFunc)}, nil
+		return []ValidationError{bodyViolation(typeTag, tokens, leaf(tokens), typeErr.Type, s.detailFunc)}, nil
 	}
 
 	if name, ok := unknownFieldName(err); ok {
 		// If the member is not found, the pointer is left out.
 		tokens, _ := unknownMemberTokens(body, t, name)
-		return []ValidationError{bodyViolation(unknownTag, tokens, name, s.detailFunc)}, nil
+		return []ValidationError{bodyViolation(unknownTag, tokens, name, nil, s.detailFunc)}, nil
 	}
 
 	return nil, fmt.Errorf("decode body: %w", err)
 }
 
 // bodyViolation builds the violation for a body member encoding/json rejected.
-func bodyViolation(tag string, tokens []string, field string, detailFunc func(ValidationError) string) ValidationError {
+func bodyViolation(tag string, tokens []string, field string, t reflect.Type, detailFunc func(ValidationError) string) ValidationError {
+	loc := fieldLocation{container: BodyTag, tokens: tokens, typ: t}
 	e := ValidationError{Tag: tag, Field: field}
-	e.Source.Pointer = fieldLocation{container: BodyTag, tokens: tokens}.pointer()
-	e.Detail = fmt.Sprintf(fieldErrMsg, e.Source.Pointer, e.Field, tag)
+	e.Source.Pointer = loc.pointer()
+	e.Detail = composeDetailText(loc, tag)
 	if detailFunc != nil {
 		e.Detail = detailFunc(e)
 	}

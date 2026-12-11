@@ -196,8 +196,10 @@ func bindQueryKey(pqs *ParsedQueryString, container reflect.Value, names queryNa
 		if field, err = allocPointers(field); err != nil {
 			return loc, err
 		}
+		loc.typ = field.Type().Elem()
 		return loc, setMapValue(field, path.mapKey, strings.Join(pqs.Values, ","))
 	}
+	loc.typ = field.Type()
 
 	if !field.CanSet() {
 		return loc, fmt.Errorf("reqbind: cannot set the query field %s", strings.Join(path.canonical, "."))

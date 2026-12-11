@@ -109,7 +109,7 @@ func sourceViolation(loc fieldLocation, tag string, detailFunc func(ValidationEr
 	} else {
 		e.Source.Parameter = key
 	}
-	e.Detail = fmt.Sprintf(fieldErrMsg, key, e.Field, tag)
+	e.Detail = composeDetailText(loc, tag)
 	if detailFunc != nil {
 		e.Detail = detailFunc(e)
 	}

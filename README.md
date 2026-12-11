@@ -513,22 +513,32 @@ type ValidationError struct {
 
 **`Source.Parameter`** for a query violation is the key as the client sent it (`page[number]`, `filter[entityId]`), even when its case differs from the Go field. Parts of the path the client did not send keep their canonical name.
 
-**`Detail`** defaults to the v0.1.0 text, so existing callers see no difference:
+**`Detail`** is a sentence a client developer can act on. It starts with where the problem is, using the same name as `Source`, and says what is expected:
 
-```
-Key: '<pointer, parameter or header>' Error:Field validation for '<name>' failed on the '<tag>' tag
-```
+| Violation | Default `Detail` |
+|---|---|
+| `required` | ``parameter `filter[status]` is required`` |
+| `oneof=active inactive` | ``parameter `filter[status]` must be one of `active`, `inactive` `` |
+| `min=1` on a number | ``parameter `page[number]` must be at least 1`` |
+| `min=3` on a string | ``member `/name` must be at least 3 characters long`` |
+| `min=1` on a slice or map | ``member `/items` must contain at least 1 item`` |
+| `email`, `uuid`, `url`, `iso4217`, … | ``header `X-Request-Id` must be a valid UUID`` |
+| `type` | ``parameter `page` must be an integer``, ``member `/items` must be an array`` |
+| `empty` | ``parameter `page` has no value`` |
+| `unknown` | ``parameter `foo` is not supported`` |
+| `malformed` | ``parameter `filter[` is malformed`` |
+| any other rule, including custom ones | ``member `/count` fails the `is-even` rule`` |
 
-Note that `<name>` in the default text is the **validator's** field name, which is not always the request name in `Field`: an untagged query field shows its Go name (`'Number'` where `Field` is `number`), and a slice or map element shows the element (`'labels[a]'` where `Field` is `labels`). Set `Config.DetailFunc` to build your own text. It receives the fully populated `ValidationError`, with `Detail` holding the default text, so it can fall back to that:
+The location is ``parameter `…` `` for the query, ``path parameter `…` `` , ``header `…` ``, ``member `/json/pointer` `` for the body, and `the request body` for the body itself. The text never contains the value the client sent, since that may be personal data.
+
+Set `Config.DetailFunc` to write your own text, for example in another language or with your own wording for a custom rule. It receives the fully populated `ValidationError`, with `Detail` holding the default text, so it can fall back to that:
 
 ```go
 binder, err := reqbind.New(reqbind.Config{
     DetailFunc: func(e reqbind.ValidationError) string {
         switch e.Tag {
-        case "required":
-            return e.Field + " is required"
-        case "type":
-            return e.Field + " has the wrong type"
+        case "bsn":
+            return e.Field + " is not a valid BSN"
         default:
             return e.Detail // keep the default text
         }
@@ -553,8 +563,8 @@ for _, ve := range violations {
 Examples, serialised:
 
 ```json
-{"detail":"Key: '/count' Error:Field validation for 'count' failed on the 'type' tag","source":{"pointer":"/count"},"tag":"type","field":"count"}
-{"detail":"Key: 'page[number]' Error:Field validation for 'Number' failed on the 'min' tag","source":{"parameter":"page[number]"},"tag":"min","param":"1","field":"number"}
+{"detail":"member `/count` must be an integer","source":{"pointer":"/count"},"tag":"type","field":"count"}
+{"detail":"parameter `page[number]` must be at least 1","source":{"parameter":"page[number]"},"tag":"min","param":"1","field":"number"}
 ```
 
 ### Custom Validations
@@ -712,7 +722,7 @@ For example:
 
 **Body members** follow `encoding/json` rules (the `json` tag, then a case-insensitive match on the Go name).
 
-**Reported names.** Violations use request names: the json name in the body, the `goReq` name for headers and path parameters, and for query parameters the key as the client sent it. The validator's own field name (`FieldError.Field()`, used in the default `Detail` text) prefers the `goReq` tag, then the `json` tag, then the Go name.
+**Reported names.** Violations use request names: the json name in the body, the `goReq` name for headers and path parameters, and for query parameters the key as the client sent it. The validator's own field name (`FieldError.Field()`) prefers the `goReq` tag, then the `json` tag, then the Go name.
 
 ## Supported Types
 
@@ -769,7 +779,6 @@ Violations are collected across all containers in struct-field order (query keys
 - **A `[]Struct` query leaf is unsupported** and is a server error.
 - **No defaults inside slice, array or map elements.** `encoding/json` creates body elements itself, so a `default` tag there could not be applied and is a server error.
 - **`URLTemplate` matches as a prefix.** `/items/1/extra` matches `/items/:id` and binds `id=1`; segments after the template are ignored. Use `PathParam` with your router's lookup when you need exact matching.
-- **The default `Detail` text uses the validator's field name** (the Go name for untagged query fields, `labels[a]` for elements), not the request name in `Field`. Use `DetailFunc` if that matters.
 
 ## Examples
 

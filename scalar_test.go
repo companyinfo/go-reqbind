@@ -334,7 +334,7 @@ func TestBind_ScalarTypeErrorSkipsValidation(t *testing.T) {
 		ass.Equal(typeTag, ve[0].Tag)
 		ass.Equal("page[number]", ve[0].Source.Parameter)
 		ass.Equal("number", ve[0].Field)
-		ass.Equal("Key: 'page[number]' Error:Field validation for 'number' failed on the 'type' tag", ve[0].Detail)
+		ass.Equal("parameter `page[number]` must be an integer", ve[0].Detail)
 	}
 }
 
@@ -361,7 +361,7 @@ func TestBind_ScalarTypeErrorDetailFunc(t *testing.T) {
 		ass.Equal("bad X-Count", ve[0].Detail)
 		ass.Equal("X-Count", ve[0].Source.Header)
 	}
-	ass.Equal("Key: 'X-Count' Error:Field validation for 'X-Count' failed on the 'type' tag", got.Detail)
+	ass.Equal("header `X-Count` must be an integer", got.Detail)
 }
 
 func TestBind_BoolQueryFieldBindsInsteadOfPanicking(t *testing.T) {
@@ -636,7 +636,7 @@ func TestUnmarshal_ScalarTypeErrorIsError(t *testing.T) {
 
 	err := Unmarshal(*r, &request{}, "")
 
-	ass.EqualError(err, "Key: 'page' Error:Field validation for 'page' failed on the 'type' tag")
+	ass.EqualError(err, "parameter `page` must be an integer")
 }
 
 func TestBind_QueryMapWithUnassignableInterfaceIsServerError(t *testing.T) {

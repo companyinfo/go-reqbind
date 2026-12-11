@@ -55,7 +55,7 @@ func decodePathParams(u *url.URL, fieldValues reflect.Value, pathParam func(stri
 
 		err := setScalar(field, pathParamValue)
 		if errors.Is(err, errInvalidScalar) {
-			failures = append(failures, fieldLocation{container: PathParamTag, tokens: []string{pathParamName}, field: pathParamName})
+			failures = append(failures, fieldLocation{container: PathParamTag, tokens: []string{pathParamName}, field: pathParamName, typ: field.Type()})
 		} else if err != nil {
 			return nil, fmt.Errorf("decode path params: %s: %w", pathParamName, err)
 		}

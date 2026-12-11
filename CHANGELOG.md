@@ -48,16 +48,17 @@ entry points keep their signatures as deprecated wrappers, but several behaviour
 
 ### Changed
 
-- **Default `Detail` text is kept in the v0.1.0 format**
-  (`Key: '…' Error:Field validation for '…' failed on the '…' tag`), so callers comparing it see
-  no difference in format. It uses the validator's field name, so an untagged query field shows
-  its Go name (`'Number'`) and an element shows `labels[a]`, while `Field` and `Source` carry request
-  names. Set `Config.DetailFunc` for your own text.
+- **The default `Detail` text is a readable sentence** instead of the validator's
+  `Key: '…' Error:Field validation for '…' failed on the '…' tag`. It names the location as the
+  client sent it and says what is expected, e.g. ``parameter `page` must be at least 1``,
+  ``member `/name` must be at least 3 characters long`` or ``header `X-Count` must be an
+  integer``. Common built-in rules have their own text; other rules, including custom ones, give
+  ``… fails the `rule` rule``. The text never contains the value the client sent. Callers that
+  compare `Detail` should compare `Tag` and `Source` instead, or set `Config.DetailFunc`, which
+  still receives the default text in `Detail`. `Unmarshal` returns the new text as its error.
 - **Query `Source.Parameter` is now the key as the client sent it**, resolved through goReq
   tags, instead of Go field names: `Filter[User][Name]` is now `filter[user][name]`, and
   `Filter[User][Profile][FirstName]` is now `filter[user][profile][firstName]`.
-- **The field name in `Detail` is now the request name** where the validator has one: the json
-  name for body fields (`'Name'` is now `'name'`) and the goReq name elsewhere.
 - **`UnmarshalAndValidate` returns a wrong-typed body member as a violation** (`Tag: "type"`,
   with its pointer) and a `nil` error, instead of the raw `encoding/json` error. Undecodable
   bodies return the wrapped sentinels. `Unmarshal` returns the violation's `Detail` as an error.
